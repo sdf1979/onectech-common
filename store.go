@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc64"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -102,22 +103,27 @@ type blockedDataRegion struct {
 }
 
 func newBlockedDataRegion(data string) *blockedDataRegion {
+	originalData := data
 	b := &blockedDataRegion{
 		data: make([]map[string]string, 0),
 	}
 
-	idx := strings.Index(data, " ")
-	b.region = data[:idx]
-	data = data[idx+1:]
+	for row := range strings.SplitSeq(data, ",") {
 
-	idx = strings.Index(data, " ")
-	b.lockType = data[:idx]
-	data = data[idx+1:]
+		idx := strings.Index(row, " ")
+		b.region = row[:idx]
+		row = row[idx+1:]
 
-	for row := range strings.SplitSeq(data, ", ") {
+		idx = strings.Index(row, " ")
+		b.lockType = row[:idx]
+		row = row[idx+1:]
+
 		rowMap := make(map[string]string)
 		for keyValueStr := range strings.SplitSeq(row, " ") {
 			keyValue := strings.Split(keyValueStr, "=")
+			if len(keyValue) != 2 {
+				log.Printf("newBlockedDataRegion: invalid key-value pair in data=%q", originalData)
+			}
 			rowMap[keyValue[0]] = keyValue[1]
 		}
 		b.data = append(b.data, rowMap)
