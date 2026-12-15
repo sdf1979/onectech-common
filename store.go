@@ -1,14 +1,16 @@
 package onectechcommon
 
 import (
-	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"hash/crc64"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 	"unsafe"
 
 	agg "github.com/sdf1979/onectech-common/aggregator"
@@ -17,12 +19,13 @@ import (
 
 type Store struct {
 	db         *sql.DB
+	dbPath     string
+	dbOpen     bool
 	tx         *sql.Tx
 	crc64Table *crc64.Table
 	cache      map[int64]string
 	batchSize  int64
 	countSave  int64
-	buf        bytes.Buffer
 	node       *Node
 
 	txOpen             bool
@@ -53,6 +56,33 @@ type tlock struct {
 	Locks           string
 	WaitConnections string
 	HashContext     int64
+}
+
+func (tl tlock) regionsWithLockTypes() string {
+	fields := strings.FieldsFunc(tl.Locks, func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	lockTypes := make(map[string]string)
+	for i := 1; i < len(fields); i++ {
+		switch fields[i] {
+		case SHARED, EXCLUSIVE:
+			lockTypes[fields[i-1]] = fields[i]
+		}
+	}
+
+	var result []string
+	for region := range strings.SplitSeq(tl.Regions, ",") {
+		region = strings.TrimSpace(region)
+		if region == "" {
+			continue
+		}
+		lockType, ok := lockTypes[region]
+		if !ok {
+			lockType = "Unknow"
+		}
+		result = append(result, region+" "+lockType)
+	}
+	return strings.Join(result, ", ")
 }
 
 type sdbl struct {
@@ -215,16 +245,45 @@ func (s *Store) Open() error {
 }
 
 func (s *Store) Close() {
+	var closeErr error
+
 	if s.txOpen {
-		s.commitTran()
+		s.txOpen = false
+		if err := s.commitTran(); err != nil {
+			closeErr = fmt.Errorf("commit store transaction: %w", err)
+		}
 	}
-	if err := s.createIndexes(); err != nil {
-		defLog.Errf("Error create indexes: %v", err)
-		os.Exit(1)
+
+	if closeErr == nil {
+		if err := s.createIndexes(); err != nil {
+			closeErr = fmt.Errorf("create store indexes: %w", err)
+		}
 	}
+
 	if err := s.db.Close(); err != nil {
-		defLog.Errf("Error close db: %v", err)
+		closeErr = errors.Join(closeErr, fmt.Errorf("close store database: %w", err))
+	} else {
+		s.dbOpen = false
 	}
+
+	if closeErr != nil {
+		panic(closeErr)
+	}
+}
+
+// RemoveFile удаляет файл базы после закрытия соединения.
+func (s *Store) RemoveFile() error {
+	if s.dbOpen {
+		return errors.New("close store database before removing its file")
+	}
+	if s.dbPath == "" {
+		return nil
+	}
+	if err := os.Remove(s.dbPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove store database: %w", err)
+	}
+	s.dbPath = ""
+	return nil
 }
 
 func (s *Store) SaveEvent(event *EventLog) {
@@ -240,6 +299,9 @@ func (s *Store) SaveEvent(event *EventLog) {
 
 	switch event.Name() {
 	case TLOCK:
+		if event.Value(ALREADY_LOCKED) == TRUE {
+			return
+		}
 		s.saveTlock(event)
 		s.countSave++
 	case TTIMEOUT:
@@ -298,7 +360,7 @@ func (s *Store) investigateTtimeout(tlVictim tlock, tlSource []tlock) {
 		if isBlocked {
 			contextVictim, _ := s.digest(tlVictim.HashContext)
 			contextSource, _ := s.digest(tl.HashContext)
-			s.node.Insert([]string{tlVictim.ProcessName, tlVictim.Regions, contextVictim, tl.Regions, contextSource}, agg.UpdateContext{Count: 1})
+			s.node.Insert([]string{tlVictim.ProcessName, tlVictim.regionsWithLockTypes(), contextVictim, tl.regionsWithLockTypes(), contextSource}, agg.UpdateContext{Count: 1})
 			isAllBlocked++
 		}
 	}
@@ -458,11 +520,17 @@ func (s *Store) buildLikeCondition(region string) (string, []any) {
 }
 
 func (s *Store) open() error {
-	db, err := sql.Open("sqlite", "tmp.db")
+	path, err := filepath.Abs("tmp.db")
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return err
 	}
 	s.db = db
+	s.dbPath = path
+	s.dbOpen = true
 
 	_, err = db.Exec("PRAGMA synchronous = OFF")
 	if err != nil {
