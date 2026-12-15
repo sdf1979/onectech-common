@@ -13,26 +13,29 @@ type dblockState struct {
 }
 
 type Analysis struct {
-	ttimeout   *Node
 	tdeadlock  *Node
 	dblock     *Node
 	call       *Node
 	dbQuery    *Node
 	excp       *Node
 	normalizer *QueryNormalizer
+	store      *Store
 
 	timeStart time.Time
 	timeEnd   time.Time
 
-	ttimeoutUsrEvent map[ThreadSessionKey]*EventLog
-	callUsrEvent     map[ThreadSessionKey]*EventLog
-	excpUsrEvent     map[ThreadSessionKey]*EventLog
-	dblockUserEvent  map[ThreadSessionKey]*dblockState
+	callUsrEvent    map[ThreadSessionKey]*EventLog
+	excpUsrEvent    map[ThreadSessionKey]*EventLog
+	dblockUserEvent map[ThreadSessionKey]*dblockState
 }
 
 func NewAnalysis() *Analysis {
+	store := NewStore()
+	if err := store.OpenNew(); err != nil {
+		panic(err)
+	}
+
 	return &Analysis{
-		ttimeout:  NewNode(&agg.Counter{}),
 		tdeadlock: NewNode(&agg.Counter{}),
 		dblock:    NewNode(&agg.Counter{}),
 		call:      NewNode(&agg.CallCounter{}),
@@ -41,10 +44,11 @@ func NewAnalysis() *Analysis {
 
 		normalizer: NewQueryNormalizer(),
 
-		ttimeoutUsrEvent: make(map[ThreadSessionKey]*EventLog),
-		callUsrEvent:     make(map[ThreadSessionKey]*EventLog),
-		excpUsrEvent:     make(map[ThreadSessionKey]*EventLog),
-		dblockUserEvent:  make(map[ThreadSessionKey]*dblockState),
+		store: store,
+
+		callUsrEvent:    make(map[ThreadSessionKey]*EventLog),
+		excpUsrEvent:    make(map[ThreadSessionKey]*EventLog),
+		dblockUserEvent: make(map[ThreadSessionKey]*dblockState),
 	}
 }
 
@@ -58,7 +62,7 @@ func (a *Analysis) Process(out <-chan *EventLog) {
 }
 
 func (a *Analysis) Ttimeout() *Node {
-	return a.ttimeout
+	return a.store.node
 }
 
 func (a *Analysis) Tdeadlock() *Node {
@@ -109,10 +113,8 @@ func (a *Analysis) processEvent(key ThreadSessionKey, event *EventLog) {
 		a.handleContext(key, event)
 	case TDEADLOCK:
 		a.handleTdeadlock(event)
-	case TTIMEOUT:
-		a.ttimeoutUsrEvent[key] = event
-	case TLOCK:
-		a.handleTlock(key, event)
+	case TTIMEOUT, TLOCK, SDBL:
+		a.store.SaveEvent(event)
 	case DBMSSQL, DBPOSTGRS:
 		a.handleDbQuery(key, event)
 	}
@@ -197,7 +199,6 @@ func (a *Analysis) handleCall(key ThreadSessionKey, event *EventLog) {
 func (a *Analysis) handleContext(key ThreadSessionKey, event *EventLog) {
 	a.handleCallContext(key, event)
 	a.handleExceptionContext(key, event)
-	a.handleTtimeoutContext(key, event)
 	a.handleDblockContext(key, event)
 }
 
@@ -230,20 +231,6 @@ func (a *Analysis) handleExceptionContext(key ThreadSessionKey, event *EventLog)
 	delete(a.excpUsrEvent, key)
 }
 
-func (a *Analysis) handleTtimeoutContext(key ThreadSessionKey, event *EventLog) {
-	eventLock, ok := a.ttimeoutUsrEvent[key]
-	if !ok {
-		return
-	}
-
-	ib := eventLock.Value(P_PROCESS_NAME)
-	regions := eventLock.Value(REGIONS)
-	context := event.Context()
-
-	a.ttimeout.Insert([]string{ib, regions, context}, agg.UpdateContext{Count: 1})
-	delete(a.ttimeoutUsrEvent, key)
-}
-
 func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 	state, ok := a.dblockUserEvent[key]
 	if !ok {
@@ -266,24 +253,6 @@ func (a *Analysis) handleTdeadlock(event *EventLog) {
 	context := event.Context()
 
 	a.tdeadlock.Insert([]string{ib, dims, context}, agg.UpdateContext{Count: 1})
-}
-
-func (a *Analysis) handleTlock(key ThreadSessionKey, event *EventLog) {
-	eventTtimeout, ok := a.ttimeoutUsrEvent[key]
-	if !ok {
-		return
-	}
-
-	ib := eventTtimeout.Value(P_PROCESS_NAME)
-	regions := event.Value(REGIONS)
-	context := event.Context()
-
-	if context != "" {
-		a.ttimeout.Insert([]string{ib, regions, context}, agg.UpdateContext{Count: 1})
-		delete(a.ttimeoutUsrEvent, key)
-	} else {
-		a.ttimeoutUsrEvent[key] = event
-	}
 }
 
 func (a *Analysis) handleDbQuery(key ThreadSessionKey, event *EventLog) {
@@ -339,4 +308,11 @@ func (a *Analysis) insertDblock(ib, retExcp, digest, context string) {
 func (a *Analysis) finalize() {
 	a.call.Calculate()
 	a.dbQuery.Calculate()
+	a.store.Close()
+	a.store.Open()
+	a.store.TtimeoutAnalysis()
+	a.store.Close()
+	if err := a.store.RemoveFile(); err != nil {
+		defLog.Errf("%v", err)
+	}
 }

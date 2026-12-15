@@ -50,4 +50,7 @@ const (
 	SESSION_ID                        = "SessionID"
 	DEADLOCK_CONNECTION_INTERSWCTION  = "DeadlockConnectionIntersections"
 	RET_EXCP                          = "RetExcp"
+	ALREADY_LOCKED                    = "alreadyLocked"
+	TRUE                              = "true"
+	FALSE                             = "false"
 )

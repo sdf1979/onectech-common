@@ -90,6 +90,14 @@ func (h *HTMLBuilder) WriteContent(content string) {
 	h.sb.WriteString(content)
 }
 
+// WriteContentTtimeout добавляет раздел с готовой таблицей таймаутов.
+func (h *HTMLBuilder) WriteContentTtimeout(content string) {
+	h.sb.WriteString(`<section class="oct-ttimeout">`)
+	h.WriteBodyTitleH2("Таймауты на управляемых блокировках")
+	h.WriteContent(content)
+	h.sb.WriteString("</section>\n")
+}
+
 func (h *HTMLBuilder) WriteFooter() {
 	h.sb.WriteString("\n</body>\n</html>")
 }
