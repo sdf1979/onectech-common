@@ -5,12 +5,12 @@
 }
 .oct-table tr.oct-d0 > td { background-color:#ffffff; }
 .oct-table tr.oct-d1 > td { background-color:#edf4f8; }
-.oct-ttimeout .oct-ttimeout-victim,
 .oct-deadlock-table > tbody > tr.oct-deadlock-region:first-child > td:first-child .oct-deadlock-text {
   color:#A12637;
 }
-.oct-ttimeout .oct-ttimeout-victim-region { font-weight:bold; }
-.oct-ttimeout .oct-ttimeout-source { color:#006B9E; }
+.oct-ttimeout-pair > td:nth-child(3) .oct-deadlock-text,
+.oct-ttimeout-context > td[rowspan]:first-child .oct-deadlock-text,
+.oct-ttimeout-context > td:nth-last-child(3) .oct-deadlock-text { color:#006B9E; }
 .oct-table th,
 .oct-table td{
   border:1px solid #b0b0b0;

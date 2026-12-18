@@ -23,11 +23,6 @@ type Options struct {
 	HashLevel   int    // с какого depth выводить хеш
 }
 
-type levelStyle struct {
-	keyPrefix string
-	keyClass  string
-}
-
 // Render строит готовую HTML-таблицу из дерева агрегации.
 // Никакого JSON и JS-рендера: JS только сортирует готовые <tr>.
 //
@@ -35,20 +30,6 @@ type levelStyle struct {
 // Хеш берётся у самого узла (Node.Hash), htmltable не знает,
 // каким алгоритмом он получен.
 func Render(root *oct.Node, opts Options) string {
-	return render(root, opts, nil)
-}
-
-// RenderTtimeout добавляет подписи к ресурсам жертвы и источника в таблице таймаутов.
-func RenderTtimeout(root *oct.Node, opts Options) string {
-	return render(root, opts, map[int]levelStyle{
-		2: {keyPrefix: "Жертва: ", keyClass: "oct-ttimeout-victim oct-ttimeout-victim-region"},
-		3: {keyClass: "oct-ttimeout-victim"},
-		4: {keyPrefix: "Источник: ", keyClass: "oct-ttimeout-source"},
-		5: {keyClass: "oct-ttimeout-source"},
-	})
-}
-
-func render(root *oct.Node, opts Options, levelStyles map[int]levelStyle) string {
 	headers, getters, scoreCol, sortDir := buildColumns(root.Agg(), opts)
 
 	// Уникальный id для связки «чекбокс ↔ таблица» на странице.
@@ -92,12 +73,6 @@ func render(root *oct.Node, opts Options, levelStyles map[int]levelStyle) string
 	parentByDepth := make([]string, 0, 8)
 
 	root.Walk(func(node *oct.Node, depth int) {
-		style := levelStyles[depth]
-		key := style.keyPrefix + node.Key()
-		if depth == 0 {
-			key = opts.FirstColumn
-		}
-
 		// Хеш берём у самого узла — htmltable не знает,
 		// что там xxhash и Base64.
 		hashStr := ""
@@ -112,7 +87,7 @@ func render(root *oct.Node, opts Options, levelStyles map[int]levelStyle) string
 		if depth > 0 && depth <= len(parentByDepth) {
 			parentID = parentByDepth[depth-1]
 		}
-		writeRow(&sb, id, parentID, depth, key, hashStr, style.keyClass, node.Agg(), getters)
+		writeRow(&sb, id, parentID, depth, node.Key(), hashStr, node.Agg(), getters)
 
 		if depth < len(parentByDepth) {
 			parentByDepth[depth] = id
@@ -240,7 +215,7 @@ func writeRow(
 	sb *strings.Builder,
 	id, parentID string,
 	depth int,
-	key, hashStr, keyClass string,
+	key, hashStr string,
 	a agg.Aggregator,
 	getters []func(agg.Aggregator) string,
 ) {
@@ -257,12 +232,7 @@ func writeRow(
 	sb.WriteString(`">`)
 
 	// Первая колонка — ключ с отступом по глубине.
-	sb.WriteString(`<td class="oct-td-key`)
-	if keyClass != "" {
-		sb.WriteByte(' ')
-		sb.WriteString(keyClass)
-	}
-	sb.WriteString(`" style="padding-left:`)
+	sb.WriteString(`<td class="oct-td-key" style="padding-left:`)
 	sb.WriteString(strconv.Itoa(depth * 20))
 	sb.WriteString(`px">`)
 	if depth == 0 {
