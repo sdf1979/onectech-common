@@ -4,8 +4,13 @@
   table-layout:auto;             /* будет переключено на fixed в JS после замера */
 }
 .oct-table tr.oct-d0 > td { background-color:#ffffff; }
-.oct-table tr.oct-d1 > td { background-color:#e9e9e9; }
-.oct-ttimeout .oct-ttimeout-source { color:#A12637; }
+.oct-table tr.oct-d1 > td { background-color:#edf4f8; }
+.oct-ttimeout .oct-ttimeout-victim,
+.oct-deadlock-table > tbody > tr.oct-deadlock-region:first-child > td:first-child .oct-deadlock-text {
+  color:#A12637;
+}
+.oct-ttimeout .oct-ttimeout-victim-region { font-weight:bold; }
+.oct-ttimeout .oct-ttimeout-source { color:#006B9E; }
 .oct-table th,
 .oct-table td{
   border:1px solid #b0b0b0;
@@ -71,7 +76,7 @@
   float:right;
   margin:0 0 4px 6px;
   cursor:pointer;
-  color:#f60;
+  color:#b34a00;
   font-size:.85em;
   user-select:none;
   line-height:1;

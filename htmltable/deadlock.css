@@ -1,0 +1,103 @@
+.oct-deadlock-report {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 6px;
+}
+
+.oct-deadlock-report > .oct-deadlock-filter,
+.oct-deadlock-report > .oct-deadlock-filter-label {
+  margin-block: 8px 6px;
+}
+
+.oct-deadlock-filter-label {
+  justify-self: start;
+  color: #222;
+  font-size: 14px;
+}
+
+.oct-deadlock-scroll {
+  grid-column: 1 / -1;
+  overflow-x: auto;
+  margin-bottom: 1.25rem;
+}
+
+.oct-deadlock-filter:checked ~ .oct-deadlock-scroll [data-oct-deadlock-filtered] {
+  display: none;
+}
+
+.oct-deadlock-table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 42rem;
+}
+
+.oct-deadlock-hash-col { width: 7.5rem; }
+.oct-deadlock-total { width: 7.5rem; }
+
+.oct-deadlock-table th,
+.oct-deadlock-table td {
+  border: 1px solid #b0b0b0;
+  padding: 0.4rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.oct-deadlock-table thead th {
+  background: #006b9e;
+  color: #fff;
+}
+
+.oct-deadlock-region > td {
+  background: #edf4f8;
+  font-weight: 600;
+}
+
+.oct-deadlock-region > td.oct-td-hash,
+.oct-deadlock-region > td.oct-deadlock-count { font-weight: normal; }
+
+.oct-deadlock-table > tbody.oct-deadlock-group {
+  border: 2px solid #80909b;
+}
+
+.oct-deadlock-table .oct-deadlock-first > td {
+  border-top: 1px solid #b0b0b0;
+}
+
+.oct-deadlock-table .oct-deadlock-count {
+  text-align: center;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+}
+
+.oct-deadlock-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.oct-deadlock-context summary {
+  display: flow-root;
+  cursor: pointer;
+  list-style: none;
+}
+
+.oct-deadlock-context summary::-webkit-details-marker { display: none; }
+
+.oct-deadlock-context summary::before {
+  float: right;
+  margin-left: 0.4rem;
+  color: #b34a00;
+  font-size: 0.85em;
+  content: "▶";
+}
+
+.oct-deadlock-context[open] summary::before { content: "▼"; }
+.oct-deadlock-context[open] .oct-deadlock-preview { display: none; }
+
+.oct-deadlock-full {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.oct-deadlock-empty { color: #52616b; }

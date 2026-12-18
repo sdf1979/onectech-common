@@ -48,7 +48,7 @@ const (
 	METHOD                            = "Method"
 	USR                               = "Usr"
 	SESSION_ID                        = "SessionID"
-	DEADLOCK_CONNECTION_INTERSWCTION  = "DeadlockConnectionIntersections"
+	DEADLOCK_CONNECTION_INTERSECTIONS = "DeadlockConnectionIntersections"
 	RET_EXCP                          = "RetExcp"
 	ALREADY_LOCKED                    = "alreadyLocked"
 	TRUE                              = "true"

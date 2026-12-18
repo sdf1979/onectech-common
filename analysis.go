@@ -13,13 +13,13 @@ type dblockState struct {
 }
 
 type Analysis struct {
-	tdeadlock  *Node
 	dblock     *Node
 	call       *Node
 	dbQuery    *Node
 	excp       *Node
 	normalizer *QueryNormalizer
 	store      *Store
+	keepDB     bool
 
 	timeStart time.Time
 	timeEnd   time.Time
@@ -34,13 +34,27 @@ func NewAnalysis() *Analysis {
 	if err := store.OpenNew(); err != nil {
 		panic(err)
 	}
+	store.nodeTdeadlock = NewNode(&agg.Counter{})
+	return newAnalysis(store)
+}
 
+func NewAnalysisDB() *Analysis {
+	store := NewStore()
+	if err := store.Open(); err != nil {
+		panic(err)
+	}
+	defer store.Close()
+	store.TtimeoutAnalysis()
+	store.TdeadlockAnalysis()
+	return newAnalysis(store)
+}
+
+func newAnalysis(store *Store) *Analysis {
 	return &Analysis{
-		tdeadlock: NewNode(&agg.Counter{}),
-		dblock:    NewNode(&agg.Counter{}),
-		call:      NewNode(&agg.CallCounter{}),
-		dbQuery:   NewNode(&agg.DurationCounter{}),
-		excp:      NewNode(&agg.Counter{}),
+		dblock:  NewNode(&agg.Counter{}),
+		call:    NewNode(&agg.CallCounter{}),
+		dbQuery: NewNode(&agg.DurationCounter{}),
+		excp:    NewNode(&agg.Counter{}),
 
 		normalizer: NewQueryNormalizer(),
 
@@ -52,7 +66,15 @@ func NewAnalysis() *Analysis {
 	}
 }
 
+// SetKeepDB задаёт, сохранять ли файл базы после Process.
+func (a *Analysis) SetKeepDB(keep bool) {
+	a.keepDB = keep
+}
+
 func (a *Analysis) Process(out <-chan *EventLog) {
+	if a.store.readOnly {
+		panic("cannot process log events in an analysis loaded from a database")
+	}
 	for event := range out {
 		key := event.ThreadSessionKey()
 		a.updateTime(event)
@@ -66,7 +88,7 @@ func (a *Analysis) Ttimeout() *Node {
 }
 
 func (a *Analysis) Tdeadlock() *Node {
-	return a.tdeadlock
+	return a.store.nodeTdeadlock
 }
 
 func (a *Analysis) Dblock() *Node {
@@ -111,9 +133,7 @@ func (a *Analysis) processEvent(key ThreadSessionKey, event *EventLog) {
 		a.handleCall(key, event)
 	case CONTEXT:
 		a.handleContext(key, event)
-	case TDEADLOCK:
-		a.handleTdeadlock(event)
-	case TTIMEOUT, TLOCK, SDBL:
+	case TDEADLOCK, TTIMEOUT, TLOCK, SDBL:
 		a.store.SaveEvent(event)
 	case DBMSSQL, DBPOSTGRS:
 		a.handleDbQuery(key, event)
@@ -247,14 +267,6 @@ func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 	delete(a.dblockUserEvent, key)
 }
 
-func (a *Analysis) handleTdeadlock(event *EventLog) {
-	ib := event.Value(P_PROCESS_NAME)
-	dims := event.TdeadlockDims()
-	context := event.Context()
-
-	a.tdeadlock.Insert([]string{ib, dims, context}, agg.UpdateContext{Count: 1})
-}
-
 func (a *Analysis) handleDbQuery(key ThreadSessionKey, event *EventLog) {
 	context := event.Context()
 	if context != "" {
@@ -311,7 +323,11 @@ func (a *Analysis) finalize() {
 	a.store.Close()
 	a.store.Open()
 	a.store.TtimeoutAnalysis()
+	a.store.TdeadlockAnalysis()
 	a.store.Close()
+	if a.keepDB {
+		return
+	}
 	if err := a.store.RemoveFile(); err != nil {
 		defLog.Errf("%v", err)
 	}
