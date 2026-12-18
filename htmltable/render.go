@@ -41,7 +41,8 @@ func Render(root *oct.Node, opts Options) string {
 // RenderTtimeout добавляет подписи к ресурсам жертвы и источника в таблице таймаутов.
 func RenderTtimeout(root *oct.Node, opts Options) string {
 	return render(root, opts, map[int]levelStyle{
-		2: {keyPrefix: "Жертва: "},
+		2: {keyPrefix: "Жертва: ", keyClass: "oct-ttimeout-victim oct-ttimeout-victim-region"},
+		3: {keyClass: "oct-ttimeout-victim"},
 		4: {keyPrefix: "Источник: ", keyClass: "oct-ttimeout-source"},
 		5: {keyClass: "oct-ttimeout-source"},
 	})

@@ -155,57 +155,6 @@ func (e *EventLog) Descr() string {
 	return TrimQuotedString(e.Value(DESCR))
 }
 
-func (e *EventLog) TdeadlockDims() string {
-	const marker = ".DIMS"
-
-	s := e.Value(DEADLOCK_CONNECTION_INTERSWCTION)
-	var b strings.Builder
-	b.Grow(64) // обычно хватает для двух имён
-
-	searchFrom := 0
-	found := 0
-
-	for found < 2 {
-		rel := strings.Index(s[searchFrom:], marker)
-		if rel < 0 {
-			break
-		}
-		pos := searchFrom + rel
-
-		// назад до первого пробела
-		start := 0
-		if sp := strings.LastIndexByte(s[:pos], ' '); sp >= 0 {
-			start = sp + 1
-		}
-
-		// вперед до второго пробела после ".DIMS"
-		afterMarker := pos + len(marker)
-
-		sp1Rel := strings.IndexByte(s[afterMarker:], ' ')
-		if sp1Rel < 0 {
-			break
-		}
-		sp1 := afterMarker + sp1Rel
-
-		var end int
-		if sp2Rel := strings.IndexByte(s[sp1+1:], ' '); sp2Rel >= 0 {
-			end = sp1 + 1 + sp2Rel
-		} else {
-			end = len(s)
-		}
-
-		if found > 0 {
-			b.WriteString(", ")
-		}
-		b.WriteString(s[start:end])
-
-		found++
-		searchFrom = end
-	}
-
-	return b.String()
-}
-
 func (e *EventLog) ThreadSessionKey() ThreadSessionKey {
 	return ThreadSessionKey{OSThread: e.Value(OS_THREAD), TConnectID: e.Value(T_CONNECT_ID), SessionID: e.Value(SESSION_ID)}
 }

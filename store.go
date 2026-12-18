@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc64"
-	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,22 +18,30 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Store struct {
-	db         *sql.DB
-	dbPath     string
-	dbOpen     bool
-	tx         *sql.Tx
-	crc64Table *crc64.Table
-	cache      map[int64]string
-	batchSize  int64
-	countSave  int64
-	node       *Node
+const defaultAnalysisDBPath = "tmp.db"
 
-	txOpen             bool
-	stmtInsertString   *sql.Stmt
-	stmtInsertTtimeout *sql.Stmt
-	stmtInsertTlock    *sql.Stmt
-	stmtInsertSdbl     *sql.Stmt
+// DeadlockPairSeparator разделяет значения жертвы и источника в дереве взаимоблокировок.
+const DeadlockPairSeparator = "\x1f"
+
+type Store struct {
+	db            *sql.DB
+	dbPath        string
+	dbOpen        bool
+	readOnly      bool
+	tx            *sql.Tx
+	crc64Table    *crc64.Table
+	cache         map[int64]string
+	batchSize     int64
+	countSave     int64
+	node          *Node
+	nodeTdeadlock *Node
+
+	txOpen              bool
+	stmtInsertString    *sql.Stmt
+	stmtInsertTtimeout  *sql.Stmt
+	stmtInsertTdeadlock *sql.Stmt
+	stmtInsertTlock     *sql.Stmt
+	stmtInsertSdbl      *sql.Stmt
 }
 
 type ttimeout struct {
@@ -44,6 +52,16 @@ type ttimeout struct {
 	ConnectID       int64
 	WaitConnections string
 	HashContext     int64
+}
+
+type tdeadlock struct {
+	ID                      int64
+	EventTime               int64
+	ProcessName             string
+	OSThread                int64
+	ConnectID               int64
+	ConnectionIntersections string
+	Context                 string
 }
 
 type tlock struct {
@@ -103,33 +121,90 @@ type blockedDataRegion struct {
 }
 
 func newBlockedDataRegion(data string) *blockedDataRegion {
-	originalData := data
+	const spaces = " \t\r\n"
+	const separators = spaces + ","
+	readWord := func(input string) (word, rest string) {
+		end := strings.IndexAny(input, separators)
+		if end < 0 {
+			return input, ""
+		}
+		return input[:end], strings.TrimLeft(input[end:], spaces)
+	}
+
 	b := &blockedDataRegion{
 		data: make([]map[string]string, 0),
 	}
-
-	for row := range strings.SplitSeq(data, ",") {
-
-		idx := strings.Index(row, " ")
-		b.region = row[:idx]
-		row = row[idx+1:]
-
-		idx = strings.Index(row, " ")
-		b.lockType = row[:idx]
-		row = row[idx+1:]
-
-		rowMap := make(map[string]string)
-		for keyValueStr := range strings.SplitSeq(row, " ") {
-			keyValue := strings.Split(keyValueStr, "=")
-			if len(keyValue) != 2 {
-				log.Printf("newBlockedDataRegion: invalid key-value pair in data=%q", originalData)
-			}
-			rowMap[keyValue[0]] = keyValue[1]
+	rest := strings.TrimLeft(data, spaces)
+	for {
+		region, tail := readWord(rest)
+		mode, tail := readWord(tail)
+		if region == "" || mode == "" {
+			panic(fmt.Sprintf("newBlockedDataRegion: expected region and lock mode at %q", rest))
 		}
-		b.data = append(b.data, rowMap)
+
+		fields := make(map[string]string)
+		rest = tail
+		for rest != "" && rest[0] != ',' {
+			equal := strings.IndexAny(rest, separators+"=")
+			if equal <= 0 || rest[equal] != '=' {
+				panic(fmt.Sprintf("newBlockedDataRegion: expected field name and '=' at %q", rest))
+			}
+
+			name, value := rest[:equal], rest[equal+1:]
+			end, ok := lockValueEnd(value, separators)
+			if !ok {
+				panic(fmt.Sprintf("newBlockedDataRegion: unclosed quote in field %q: %q", name, value))
+			}
+			tail = value[end:]
+			rest = strings.TrimLeft(tail, spaces)
+			if tail != "" && tail[0] != ',' && tail == rest {
+				panic(fmt.Sprintf("newBlockedDataRegion: expected a separator after field %q at %q", name, tail))
+			}
+			fields[name] = value[:end]
+		}
+
+		b.region = region
+		b.lockType = mode
+		b.data = append(b.data, fields)
+		if rest == "" {
+			return b
+		}
+		rest = strings.TrimLeft(rest[1:], spaces)
+	}
+}
+
+// lockValueEnd preserves the original value, including any quotes and escapes.
+func lockValueEnd(value, separators string) (int, bool) {
+	unescaped := strings.TrimLeft(value, "\\")
+	if unescaped == "" || (unescaped[0] != '"' && unescaped[0] != '\'') {
+		if end := strings.IndexAny(value, separators); end >= 0 {
+			return end, true
+		}
+		return len(value), true
 	}
 
-	return b
+	quote := unescaped[0]
+	escapeWidth := len(value) - len(unescaped)
+	start := escapeWidth + 1
+	delimiter := value[:start]
+	for i := start; i < len(value); i++ {
+		if value[i] != quote {
+			continue
+		}
+		backslashes := 0
+		for j := i - 1; j >= start && value[j] == '\\'; j-- {
+			backslashes++
+		}
+		if escapeWidth == 0 && backslashes%2 != 0 || escapeWidth > 0 && backslashes != escapeWidth {
+			continue
+		}
+		if strings.HasPrefix(value[i+1:], delimiter) {
+			i += len(delimiter)
+			continue
+		}
+		return i + 1, true
+	}
+	return 0, false
 }
 
 type blockedData struct {
@@ -229,6 +304,21 @@ func NewStore() *Store {
 	}
 }
 
+// AnalysisDBExists проверяет наличие файла базы анализа в рабочем каталоге.
+func AnalysisDBExists() (bool, error) {
+	info, err := os.Stat(defaultAnalysisDBPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%q is not a regular file", defaultAnalysisDBPath)
+	}
+	return true, nil
+}
+
 func (s *Store) OpenNew() error {
 	if err := s.open(); err != nil {
 		return fmt.Errorf("error open database: %w", err)
@@ -244,7 +334,11 @@ func (s *Store) OpenNew() error {
 }
 
 func (s *Store) Open() error {
-	if err := s.open(); err != nil {
+	open := s.open
+	if s.readOnly {
+		open = s.openReadOnly
+	}
+	if err := open(); err != nil {
 		return fmt.Errorf("error open database: %w", err)
 	}
 	return nil
@@ -260,7 +354,7 @@ func (s *Store) Close() {
 		}
 	}
 
-	if closeErr == nil {
+	if closeErr == nil && !s.readOnly {
 		if err := s.createIndexes(); err != nil {
 			closeErr = fmt.Errorf("create store indexes: %w", err)
 		}
@@ -313,6 +407,9 @@ func (s *Store) SaveEvent(event *EventLog) {
 	case TTIMEOUT:
 		s.saveTtimeout(event)
 		s.countSave++
+	case TDEADLOCK:
+		s.saveTdeadlock(event)
+		s.countSave++
 	case SDBL:
 		s.saveSsbl(event)
 		s.countSave++
@@ -346,6 +443,91 @@ func (s *Store) TtimeoutAnalysis() error {
 		}
 
 		s.investigateTtimeout(tlVictim, tlSource)
+	}
+
+	return nil
+}
+
+func (s *Store) TdeadlockAnalysis() error {
+
+	s.nodeTdeadlock = NewNode(&agg.Counter{})
+
+	tdeadlocks, err := s.tdeadlocks()
+	if err != nil {
+		return err
+	}
+
+	for _, td := range tdeadlocks {
+		victimID := strconv.FormatInt(td.ConnectID, 10)
+		var secondID string
+		for line := range strings.SplitSeq(td.ConnectionIntersections, "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			if fields[0] == victimID {
+				secondID = fields[1]
+				break
+			}
+			if fields[1] == victimID {
+				secondID = fields[0]
+				break
+			}
+		}
+
+		secondConnectID, err := strconv.ParseInt(secondID, 10, 64)
+		if err != nil || secondConnectID == td.ConnectID {
+			continue
+		}
+
+		tlVictimSecond, err := s.secondTlock(td, td.ConnectID, secondConnectID, &td.OSThread)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("find victim TLOCK for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		tlSecond, err := s.secondTlock(td, secondConnectID, td.ConnectID, nil)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("find other connection TLOCK for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		startTranVictim, err := s.transactionStart(tlVictimSecond)
+		if err != nil {
+			return fmt.Errorf("find victim transaction start for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		startTran, err := s.transactionStart(tlSecond)
+		if err != nil {
+			return fmt.Errorf("find other connection transaction start for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		tlVictimFirst, err := s.firstTlock(tlVictimSecond, tlSecond, startTranVictim.EventTime, tlVictimSecond.EventTime)
+		if err != nil {
+			return fmt.Errorf("find first victim TLOCK for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		tlFirst, err := s.firstTlock(tlSecond, tlVictimSecond, startTran.EventTime, tlSecond.EventTime)
+		if err != nil {
+			return fmt.Errorf("find first TLOCK of other connection for TDEADLOCK %d: %w", td.ID, err)
+		}
+
+		tlVictimSecondContext, _ := s.digest(tlVictimSecond.HashContext)
+		tlSecondContext, _ := s.digest(tlSecond.HashContext)
+		tlVictimFirstContext, _ := s.digest(tlVictimFirst.HashContext)
+		tlFirstContext, _ := s.digest(tlFirst.HashContext)
+
+		s.nodeTdeadlock.Insert([]string{
+			td.ProcessName,
+			tlVictimSecond.regionsWithLockTypes() + DeadlockPairSeparator + tlSecond.regionsWithLockTypes(),
+			tlVictimSecondContext + DeadlockPairSeparator + tlSecondContext,
+			tlVictimFirst.regionsWithLockTypes() + DeadlockPairSeparator + tlFirst.regionsWithLockTypes(),
+			tlVictimFirstContext + DeadlockPairSeparator + tlFirstContext,
+		}, agg.UpdateContext{Count: 1})
 	}
 
 	return nil
@@ -410,6 +592,113 @@ func (s *Store) ttimeouts() ([]ttimeout, error) {
 	return timeouts, nil
 }
 
+func (s *Store) tdeadlocks() ([]tdeadlock, error) {
+	rows, err := s.db.Query(`
+        SELECT td.id, td.event_time, td.p_process_name, td.os_thread, td.t_connectid,
+               COALESCE(intersections.data, '') AS deadlock_connection_intersections,
+               COALESCE(ctx.data, '') AS context
+        FROM tdeadlock AS td
+        LEFT JOIN strings AS intersections ON intersections.hash = td.deadlock_connection_intersections
+        LEFT JOIN strings AS ctx ON ctx.hash = td.hash_context
+        ORDER BY td.event_time
+    `)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var deadlocks []tdeadlock
+	for rows.Next() {
+		var td tdeadlock
+		err := rows.Scan(
+			&td.ID,
+			&td.EventTime,
+			&td.ProcessName,
+			&td.OSThread,
+			&td.ConnectID,
+			&td.ConnectionIntersections,
+			&td.Context,
+		)
+		if err != nil {
+			return nil, err
+		}
+		deadlocks = append(deadlocks, td)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return deadlocks, nil
+}
+
+func (s *Store) secondTlock(td tdeadlock, connectID, waitConnectID int64, osThread *int64) (tlock, error) {
+	var tl tlock
+	row := s.db.QueryRow(`
+        SELECT id, event_time, duration, p_process_name, os_thread, t_connectid, regions, locks, wait_connections, hash_context
+        FROM tlock
+        WHERE t_connectid = ? AND wait_connections = ? AND p_process_name = ? AND event_time >= ?
+          AND os_thread = COALESCE(?, os_thread)
+        ORDER BY event_time, id
+        LIMIT 1
+    `, connectID, strconv.FormatInt(waitConnectID, 10), td.ProcessName, td.EventTime, osThread)
+
+	err := row.Scan(
+		&tl.ID,
+		&tl.EventTime,
+		&tl.Duration,
+		&tl.ProcessName,
+		&tl.OSThread,
+		&tl.ConnectID,
+		&tl.Regions,
+		&tl.Locks,
+		&tl.WaitConnections,
+		&tl.HashContext,
+	)
+	return tl, err
+}
+
+func (s *Store) firstTlock(participant, waiting tlock, startTime, endTime int64) (tlock, error) {
+	if waiting.Regions == "" || waiting.Locks == "" {
+		return tlock{}, nil
+	}
+	waitingData := newBlockedData(waiting)
+
+	rows, err := s.db.Query(`
+        SELECT id, event_time, duration, p_process_name, os_thread, t_connectid, regions, locks, wait_connections, hash_context
+        FROM tlock
+        WHERE t_connectid = ? AND os_thread = ? AND p_process_name = ?
+          AND event_time >= ? AND event_time < ?
+        ORDER BY event_time, id
+    `, participant.ConnectID, participant.OSThread, participant.ProcessName, startTime, endTime)
+	if err != nil {
+		return tlock{}, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var tl tlock
+		err := rows.Scan(
+			&tl.ID,
+			&tl.EventTime,
+			&tl.Duration,
+			&tl.ProcessName,
+			&tl.OSThread,
+			&tl.ConnectID,
+			&tl.Regions,
+			&tl.Locks,
+			&tl.WaitConnections,
+			&tl.HashContext,
+		)
+		if err != nil {
+			return tlock{}, err
+		}
+		if tl.Regions != "" && tl.Locks != "" && waitingData.isBlocked(newBlockedData(tl)) {
+			return tl, nil
+		}
+	}
+	return tlock{}, rows.Err()
+}
+
 func (s *Store) victimTlock(tt ttimeout) (tlock, error) {
 	var tl tlock
 	row := s.db.QueryRow(`
@@ -436,6 +725,33 @@ func (s *Store) victimTlock(tt ttimeout) (tlock, error) {
 		return tl, err
 	}
 	return tl, nil
+}
+
+func (s *Store) transactionStart(tl tlock) (sdbl, error) {
+	var sl sdbl
+
+	row := s.db.QueryRow(`
+        SELECT id, event_time, p_process_name, os_thread, t_connectid, func, hash_context
+        FROM sdbl
+        WHERE t_connectid = ? AND os_thread = ? AND p_process_name = ?
+          AND func = ? AND event_time < ?
+        ORDER BY event_time DESC, id DESC
+        LIMIT 1
+    `, tl.ConnectID, tl.OSThread, tl.ProcessName, BEGIN_TRANSACTION, tl.EventTime)
+
+	err := row.Scan(
+		&sl.ID,
+		&sl.EventTime,
+		&sl.ProcessName,
+		&sl.OSThread,
+		&sl.ConnectID,
+		&sl.Func,
+		&sl.HashContext,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return sdbl{}, nil
+	}
+	return sl, err
 }
 
 func (s *Store) sourceTransactionBlocking(tl tlock) (sdbl, error) {
@@ -525,8 +841,36 @@ func (s *Store) buildLikeCondition(region string) (string, []any) {
 	return condition, args
 }
 
+func (s *Store) openReadOnly() error {
+	if s.dbPath == "" {
+		return errors.New("database path is empty")
+	}
+	path, err := filepath.Abs(s.dbPath)
+	if err != nil {
+		return err
+	}
+
+	uriPath := filepath.ToSlash(path)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return fmt.Errorf("open %q: %w", path, err)
+	}
+	if err := db.Ping(); err != nil {
+		return fmt.Errorf("open %q: %w", path, errors.Join(err, db.Close()))
+	}
+
+	s.db = db
+	s.dbPath = path
+	s.dbOpen = true
+	return nil
+}
+
 func (s *Store) open() error {
-	path, err := filepath.Abs("tmp.db")
+	path, err := filepath.Abs(defaultAnalysisDBPath)
 	if err != nil {
 		return err
 	}
@@ -586,6 +930,15 @@ func (s *Store) openTran() error {
 	}
 	s.stmtInsertTtimeout = stmtInserTtimeout
 
+	queryTdeadlock := `INSERT INTO tdeadlock
+		(event_time, p_process_name, os_thread, t_connectid, deadlock_connection_intersections, hash_context)
+		VALUES (?, ?, ?, ?, ?, ?)`
+	stmtInsertTdeadlock, err := s.tx.Prepare(queryTdeadlock)
+	if err != nil {
+		return err
+	}
+	s.stmtInsertTdeadlock = stmtInsertTdeadlock
+
 	queryTlock := `INSERT INTO tlock (event_time, duration, p_process_name, os_thread, t_connectid, regions, locks, wait_connections, hash_context) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	stmtInsertTlock, err := s.tx.Prepare(queryTlock)
 	if err != nil {
@@ -606,6 +959,7 @@ func (s *Store) openTran() error {
 func (s *Store) commitTran() error {
 	s.closeStmt(s.stmtInsertString)
 	s.closeStmt(s.stmtInsertTtimeout)
+	s.closeStmt(s.stmtInsertTdeadlock)
 	s.closeStmt(s.stmtInsertTlock)
 	s.closeStmt(s.stmtInsertSdbl)
 
@@ -637,6 +991,35 @@ func (s *Store) saveTtimeout(event *EventLog) error {
 		tConnectId,
 		event.Value(WAIT_CONNECTION),
 		int64(hash))
+	return err
+}
+
+func (s *Store) saveTdeadlock(event *EventLog) error {
+	osThread, err := strconv.ParseInt(event.Value(OS_THREAD), 10, 64)
+	if err != nil {
+		return err
+	}
+	tConnectID, err := strconv.ParseInt(event.Value(T_CONNECT_ID), 10, 64)
+	if err != nil {
+		return err
+	}
+	intersectionsHash, err := s.hashString(event.Value(DEADLOCK_CONNECTION_INTERSECTIONS))
+	if err != nil {
+		return err
+	}
+	contextHash, err := s.hashString(event.Value(CONTEXT))
+	if err != nil {
+		return err
+	}
+
+	_, err = s.stmtInsertTdeadlock.Exec(
+		event.Time().UnixMicro(),
+		event.Value(P_PROCESS_NAME),
+		osThread,
+		tConnectID,
+		intersectionsHash,
+		contextHash,
+	)
 	return err
 }
 
@@ -744,6 +1127,7 @@ func (s *Store) initTables() error {
 	query := `
     DROP TABLE IF EXISTS strings;
 	DROP TABLE IF EXISTS ttimeout;
+	DROP TABLE IF EXISTS tdeadlock;
 	DROP TABLE IF EXISTS tlock;
 	DROP TABLE IF EXISTS sdbl;
 	CREATE TABLE IF NOT EXISTS strings (hash INTEGER PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
@@ -754,6 +1138,15 @@ func (s *Store) initTables() error {
 		os_thread INTEGER NOT NULL,
 		t_connectid INTEGER NOT NULL,
 		wait_connections TEXT NOT NULL,
+        hash_context INTEGER NOT NULL
+    );
+	CREATE TABLE IF NOT EXISTS tdeadlock (
+		id INTEGER PRIMARY KEY,
+        event_time INTEGER NOT NULL,
+		p_process_name TEXT NOT NULL,
+		os_thread INTEGER NOT NULL,
+		t_connectid INTEGER NOT NULL,
+		deadlock_connection_intersections INTEGER NOT NULL,
         hash_context INTEGER NOT NULL
     );
 	CREATE TABLE IF NOT EXISTS tlock (
