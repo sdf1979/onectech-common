@@ -1,5 +1,9 @@
-.oct-table{
+.oct-table,
+.oct-deadlock-table{
   border-collapse:collapse;
+  border:2px solid #80909b;
+}
+.oct-table{
   width:100%;
   table-layout:auto;             /* будет переключено на fixed в JS после замера */
 }
@@ -9,13 +13,13 @@
   color:#A12637;
 }
 .oct-ttimeout-pair > td:nth-child(3) .oct-deadlock-text,
-.oct-ttimeout-context > td[rowspan]:first-child .oct-deadlock-text,
-.oct-ttimeout-context > td:nth-last-child(3) .oct-deadlock-text { color:#006B9E; }
+.oct-ttimeout-context .oct-deadlock-text { color:#006B9E; }
 .oct-table th,
 .oct-table td{
-  border:1px solid #b0b0b0;
+  border:1px solid #cbd6df;
+  border-inline-color:#e1e8ee;
   vertical-align:top;
-  padding:4px 6px;
+  padding:6px 8px;
 }
 .oct-th{
   background-color:#006B9E;
@@ -26,15 +30,13 @@
 .oct-th.oct-sortable{cursor:pointer;user-select:none}
 .oct-th.oct-sortable:hover{background-color:#0088c9}
 
-/* Стрелка сортировки: фиксированная ширина + центрирование,
-   чтобы ▲ и ▼ занимали одинаково много места.
-   .oct-arrow-off оставляет место, но делает стрелку невидимой. */
+/* При смене направления сортировки ширина значка остаётся постоянной. */
 .oct-arrow{
   display:inline-block;
   width:1em;
   margin-left:4px;
   text-align:center;
-  font-size:.8em;
+  font-size:.9em;
   line-height:1;
   vertical-align:baseline;
 }
@@ -71,18 +73,30 @@
 .oct-cell.oct-open .oct-text-short{display:none}
 .oct-cell.oct-open .oct-text-full{display:inline}
 
-/* Стрелка-переключатель: всегда в правом верхнем углу ячейки */
+/* Уголок раскрытия текста в ячейках и в контексте блокировки. */
 .oct-toggle{
   float:right;
+  display:grid;
+  place-items:center;
+  width:24px;
+  height:24px;
   margin:0 0 4px 6px;
   cursor:pointer;
-  color:#b34a00;
-  font-size:.85em;
   user-select:none;
-  line-height:1;
 }
-.oct-toggle::after{content:"▶"}
-.oct-cell.oct-open .oct-toggle::after{content:"▼"}
+.oct-toggle::after,
+.oct-deadlock-context summary::before{
+  content:"";
+  width:7px;
+  height:7px;
+  border:solid #b34a00;
+  border-width:0 2px 2px 0;
+  transform:rotate(-45deg);
+}
+.oct-cell.oct-open .oct-toggle::after,
+.oct-deadlock-context[open] summary::before{
+  transform:rotate(225deg);
+}
 
 /* Числовые колонки (агрегаторы, по которым идёт сортировка):
    без переноса строк. Заголовки <th> это не затрагивает —

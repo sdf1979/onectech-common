@@ -12,8 +12,7 @@ import (
 	agg "github.com/sdf1979/onectech-common/aggregator"
 )
 
-// renderSeq — счётчик вызовов Render в процессе. Гарантирует
-// уникальные id чекбоксов, когда на одной странице несколько таблиц.
+// renderSeq обеспечивает уникальные id флажков фильтрации на странице.
 var renderSeq uint64
 
 // Options — параметры рендера HTML-таблицы.
@@ -32,10 +31,6 @@ type Options struct {
 func Render(root *oct.Node, opts Options) string {
 	headers, getters, scoreCol, sortDir := buildColumns(root.Agg(), opts)
 
-	// Уникальный id для связки «чекбокс ↔ таблица» на странице.
-	seq := atomic.AddUint64(&renderSeq, 1)
-	filterID := "oct-filter-" + strconv.FormatUint(seq, 10)
-
 	var sb strings.Builder
 	sb.Grow(1 << 20) // стартовый буфер 1 МБ — не реаллоцируем постоянно
 
@@ -43,21 +38,26 @@ func Render(root *oct.Node, opts Options) string {
 	sb.WriteString(tableCSS)
 	sb.WriteString(`</style>`)
 
-	// Флажок ограничения выборки. По умолчанию включён.
-	// Связь с таблицей — через id: table[data-filter] = input#id.
-	sb.WriteString(`<div class="oct-controls">`)
-	sb.WriteString(`<label class="oct-filter" for="`)
-	sb.WriteString(filterID)
-	sb.WriteString(`"><input type="checkbox" id="`)
-	sb.WriteString(filterID)
-	sb.WriteString(`" class="oct-filter-toggle" checked>`)
-	sb.WriteString(`<span class="oct-filter-text">Ограничить выборку данных</span>`)
-	sb.WriteString(`</label>`)
-	sb.WriteString(`</div>`)
+	var filterID string
+	if root.HasChildren() {
+		// Связь с таблицей — через id: table[data-filter] = input#id.
+		seq := atomic.AddUint64(&renderSeq, 1)
+		filterID = "oct-filter-" + strconv.FormatUint(seq, 10)
+		sb.WriteString(`<div class="oct-controls">`)
+		sb.WriteString(`<label class="oct-filter" for="`)
+		sb.WriteString(filterID)
+		sb.WriteString(`"><input type="checkbox" id="`)
+		sb.WriteString(filterID)
+		sb.WriteString(`" class="oct-filter-toggle" checked>`)
+		sb.WriteString(`<span class="oct-filter-text">Ограничить выборку данных</span>`)
+		sb.WriteString(`</label>`)
+		sb.WriteString(`</div>`)
+	}
 
-	sb.WriteString(`<table class="oct-table" data-filter="`)
-	sb.WriteString(filterID)
-	sb.WriteString(`"`)
+	sb.WriteString(`<table class="oct-table"`)
+	if filterID != "" {
+		fmt.Fprintf(&sb, ` data-filter="%s"`, filterID)
+	}
 	if scoreCol > 0 {
 		fmt.Fprintf(&sb, ` data-sort-col="%d" data-sort-dir="%d"`, scoreCol, sortDir)
 	}
@@ -177,9 +177,8 @@ func isScoreField(fieldName, col, sortColumnName string) bool {
 }
 
 // writeHeaderRow рендерит <thead><tr>. Первые две колонки (ключ и хеш)
-// не сортируемые; остальные получают стрелку. Стрелка рендерится
-// во всех сортируемых заголовках, неактивные прячутся через
-// visibility:hidden, чтобы ширина <th> не менялась при смене колонки.
+// не сортируемые. Для стрелки резервируется место в каждом сортируемом
+// заголовке, но видна она только у выбранной колонки.
 func writeHeaderRow(sb *strings.Builder, headers []string, scoreCol, sortDir int) {
 	for i, h := range headers {
 		if i == 0 || i == 1 {
@@ -193,16 +192,16 @@ func writeHeaderRow(sb *strings.Builder, headers []string, scoreCol, sortDir int
 		sb.WriteString(`">`)
 		sb.WriteString(html.EscapeString(h))
 
-		arrow := "▼"
-		if sortDir == 1 {
-			arrow = "▲"
-		}
 		if i == scoreCol {
 			sb.WriteString(`<span class="oct-arrow">`)
+			if sortDir == 1 {
+				sb.WriteString("▲")
+			} else {
+				sb.WriteString("▼")
+			}
 		} else {
 			sb.WriteString(`<span class="oct-arrow oct-arrow-off">`)
 		}
-		sb.WriteString(arrow)
 		sb.WriteString(`</span>`)
 
 		sb.WriteString(`</th>`)

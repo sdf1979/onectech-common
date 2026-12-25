@@ -88,6 +88,13 @@ func ReplacePrefixDigits(s string, prefix string) string {
 	return builder.String()
 }
 
+func NormalizeTempIndexName(s string) string {
+	if strings.HasPrefix(s, "CREATE") && strings.Contains(s, "INDEX") && strings.Contains(s, "#tt") {
+		return ReplacePrefixDigits(s, "idx")
+	}
+	return s
+}
+
 func IsInteger(s string) bool {
 	s = strings.TrimSpace(s)
 	_, err := strconv.Atoi(s)

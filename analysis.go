@@ -1,9 +1,14 @@
 package onectechcommon
 
 import (
+	"errors"
+	"os"
+	"runtime"
+	"runtime/pprof"
 	"time"
 
 	agg "github.com/sdf1979/onectech-common/aggregator"
+	"github.com/sdf1979/onectech-common/techlog"
 )
 
 type dblockState struct {
@@ -34,7 +39,7 @@ func NewAnalysis() *Analysis {
 	if err := store.OpenNew(); err != nil {
 		panic(err)
 	}
-	store.nodeTdeadlock = NewNode(&agg.Counter{})
+	store.nodeTdeadlock = NewNode(&agg.TransactionCounter{})
 	return newAnalysis(store)
 }
 
@@ -46,12 +51,14 @@ func NewAnalysisDB() *Analysis {
 	defer store.Close()
 	store.TtimeoutAnalysis()
 	store.TdeadlockAnalysis()
-	return newAnalysis(store)
+	a := newAnalysis(store)
+	store.DblockAnalysis(a.dblock)
+	return a
 }
 
 func newAnalysis(store *Store) *Analysis {
 	return &Analysis{
-		dblock:  NewNode(&agg.Counter{}),
+		dblock:  NewNode(&agg.TransactionCounter{}),
 		call:    NewNode(&agg.CallCounter{}),
 		dbQuery: NewNode(&agg.DurationCounter{}),
 		excp:    NewNode(&agg.Counter{}),
@@ -71,8 +78,13 @@ func (a *Analysis) SetKeepDB(keep bool) {
 	a.keepDB = keep
 }
 
+// ImportSQLiteTables импортирует таблицы из файлов .db в каталоге dir в tmp.db.
+func (*Analysis) ImportSQLiteTables(dir string) error {
+	return ImportSQLiteTables(dir)
+}
+
 func (a *Analysis) Process(out <-chan *EventLog) {
-	if a.store.readOnly {
+	if a.store.sqlite.ReadOnly() {
 		panic("cannot process log events in an analysis loaded from a database")
 	}
 	for event := range out {
@@ -127,21 +139,23 @@ func (a *Analysis) updateTime(event *EventLog) {
 
 func (a *Analysis) processEvent(key ThreadSessionKey, event *EventLog) {
 	switch event.Name() {
-	case EXCP:
-		a.handleException(key, event)
-	case CALL:
-		a.handleCall(key, event)
-	case CONTEXT:
-		a.handleContext(key, event)
-	case TDEADLOCK, TTIMEOUT, TLOCK, SDBL:
+	case techlog.EXCP:
 		a.store.SaveEvent(event)
-	case DBMSSQL, DBPOSTGRS:
+		a.handleException(key, event)
+	case techlog.CALL:
+		a.handleCall(key, event)
+	case techlog.CONTEXT:
+		a.handleContext(key, event)
+	case techlog.TDEADLOCK, techlog.TTIMEOUT, techlog.TLOCK, techlog.SDBL:
+		a.store.SaveEvent(event)
+	case techlog.DBMSSQL, techlog.DBPOSTGRS:
+		a.store.SaveEvent(event)
 		a.handleDbQuery(key, event)
 	}
 }
 
 func (a *Analysis) handleException(key ThreadSessionKey, event *EventLog) {
-	exception := event.Value(EXCEPTION)
+	exception := event.Value(techlog.EXCEPTION)
 	descr := event.Descr()
 
 	if ContainsAny(descr,
@@ -152,8 +166,8 @@ func (a *Analysis) handleException(key ThreadSessionKey, event *EventLog) {
 		return
 	}
 
-	ib := event.Value(P_PROCESS_NAME)
-	user := event.Value(USR)
+	ib := event.Value(techlog.P_PROCESS_NAME)
+	user := event.Value(techlog.USR)
 	context := event.Context()
 
 	if context != "" {
@@ -162,22 +176,22 @@ func (a *Analysis) handleException(key ThreadSessionKey, event *EventLog) {
 		a.excpUsrEvent[key] = event
 	}
 
-	if exception == DATABASE_EXCEPTION &&
-		ContainsAny(descr, DB_LOCK_MSSQL, DB_LOCK_POSTGRS) {
-		a.dblockUserEvent[key] = &dblockState{
-			excp: event,
-			db:   &EventLog{},
-			call: &EventLog{},
-		}
+	if exception == techlog.DATABASE_EXCEPTION &&
+		ContainsAny(descr, techlog.DB_LOCK_MSSQL, techlog.DB_LOCK_POSTGRS) {
+		// a.dblockUserEvent[key] = &dblockState{
+		// 	excp: event,
+		// 	db:   &EventLog{},
+		// 	call: &EventLog{},
+		// }
 	}
 }
 
 func (a *Analysis) handleCall(key ThreadSessionKey, event *EventLog) {
-	user := event.Value(USR)
+	user := event.Value(techlog.USR)
 	callContext := event.CallContext()
 
 	if callContext != "" {
-		ib := event.Value(P_PROCESS_NAME)
+		ib := event.Value(techlog.P_PROCESS_NAME)
 		a.insertCall(ib, callContext, event)
 	} else if user != "" {
 		a.callUsrEvent[key] = event
@@ -188,13 +202,13 @@ func (a *Analysis) handleCall(key ThreadSessionKey, event *EventLog) {
 		return
 	}
 
-	ib := event.Value(P_PROCESS_NAME)
+	ib := event.Value(techlog.P_PROCESS_NAME)
 	context := event.Context()
-	retExcp := event.Value(RET_EXCP)
+	retExcp := event.Value(techlog.RET_EXCP)
 
-	if ContainsAny(retExcp, DB_LOCK_MSSQL, DB_LOCK_POSTGRS) {
+	if ContainsAny(retExcp, techlog.DB_LOCK_MSSQL, techlog.DB_LOCK_POSTGRS) {
 		if context != "" {
-			sql := state.db.Value(SQL)
+			sql := state.db.Value(techlog.SQL)
 			digest := a.normalizer.Digest(sql, state.db.Name())
 			a.insertDblock(ib, retExcp, digest, context)
 			delete(a.dblockUserEvent, key)
@@ -230,7 +244,7 @@ func (a *Analysis) handleCallContext(key ThreadSessionKey, event *EventLog) {
 
 	context := event.Context()
 	if context != "" {
-		ib := eventCall.Value(P_PROCESS_NAME)
+		ib := eventCall.Value(techlog.P_PROCESS_NAME)
 		a.insertCall(ib, context, eventCall)
 	}
 	delete(a.callUsrEvent, key)
@@ -244,7 +258,7 @@ func (a *Analysis) handleExceptionContext(key ThreadSessionKey, event *EventLog)
 
 	context := event.Context()
 	if context != "" {
-		ib := eventExcp.Value(P_PROCESS_NAME)
+		ib := eventExcp.Value(techlog.P_PROCESS_NAME)
 		descr := eventExcp.Descr()
 		a.insertException(ib, descr, context)
 	}
@@ -258,9 +272,9 @@ func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 	}
 
 	context := event.Context()
-	ib := event.Value(P_PROCESS_NAME)
-	retExcp := TrimQuotedString(state.call.Value(RET_EXCP))
-	sql := state.db.Value(SQL)
+	ib := event.Value(techlog.P_PROCESS_NAME)
+	retExcp := TrimQuotedString(state.call.Value(techlog.RET_EXCP))
+	sql := state.db.Value(techlog.SQL)
 	digest := a.normalizer.Digest(sql, state.db.Name())
 
 	a.insertDblock(ib, retExcp, digest, context)
@@ -268,14 +282,18 @@ func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 }
 
 func (a *Analysis) handleDbQuery(key ThreadSessionKey, event *EventLog) {
+	if event.Duration() < 100000 {
+		return
+	}
+
 	context := event.Context()
 	if context != "" {
-		sql := event.Value(SQL)
+		sql := event.Value(techlog.SQL)
 		if sql != "" {
-			ib := event.Value(P_PROCESS_NAME)
+			ib := event.Value(techlog.P_PROCESS_NAME)
 			digest := a.normalizer.Digest(sql, event.Name())
 			duration := event.Duration()
-			rows := max(event.Int64Or(ROWS, 0), 0) + max(event.Int64Or(ROWS_AFFECTED, 0), 0)
+			rows := max(event.Int64Or(techlog.ROWS, 0), 0) + max(event.Int64Or(techlog.ROWS_AFFECTED, 0), 0)
 
 			a.dbQuery.Insert(
 				[]string{ib, digest, context},
@@ -299,8 +317,8 @@ func (a *Analysis) insertException(ib, descr, context string) {
 
 func (a *Analysis) insertCall(ib, context string, src *EventLog) {
 	duration := src.Duration()
-	memoryPeak := src.Int64Or(MEMORY_PEAK, 0)
-	cpuTime := src.Int64Or(CPU_TIME, 0)
+	memoryPeak := src.Int64Or(techlog.MEMORY_PEAK, 0)
+	cpuTime := src.Int64Or(techlog.CPU_TIME, 0)
 
 	a.call.Insert(
 		[]string{ib, context},
@@ -320,15 +338,36 @@ func (a *Analysis) insertDblock(ib, retExcp, digest, context string) {
 func (a *Analysis) finalize() {
 	a.call.Calculate()
 	a.dbQuery.Calculate()
+	writeHeapProfileBeforeClose()
 	a.store.Close()
 	a.store.Open()
 	a.store.TtimeoutAnalysis()
 	a.store.TdeadlockAnalysis()
+	a.store.DblockAnalysis(a.dblock)
 	a.store.Close()
 	if a.keepDB {
 		return
 	}
 	if err := a.store.RemoveFile(); err != nil {
 		defLog.Errf("%v", err)
+	}
+}
+
+func writeHeapProfileBeforeClose() {
+	if os.Getenv("PPROF_ENABLED") != "1" {
+		return
+	}
+
+	const profileName = "mem-before-close.prof"
+	file, err := os.Create(profileName)
+	if err != nil {
+		defLog.Errf("Error creating %s: %v", profileName, err)
+		return
+	}
+
+	runtime.GC()
+	writeErr := pprof.WriteHeapProfile(file)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		defLog.Errf("Error writing %s: %v", profileName, err)
 	}
 }

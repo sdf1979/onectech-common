@@ -27,7 +27,6 @@
 }
 
 .oct-deadlock-table {
-  border-collapse: collapse;
   table-layout: fixed;
   width: 100%;
   min-width: 42rem;
@@ -38,8 +37,9 @@
 
 .oct-deadlock-table th,
 .oct-deadlock-table td {
-  border: 1px solid #b0b0b0;
-  padding: 0.4rem;
+  border: 1px solid #cbd6df;
+  border-inline-color: #e1e8ee;
+  padding: 0.5rem;
   text-align: left;
   vertical-align: top;
 }
@@ -58,11 +58,11 @@
 .oct-deadlock-region > td.oct-deadlock-count { font-weight: normal; }
 
 .oct-deadlock-table > tbody.oct-deadlock-group {
-  border: 2px solid #80909b;
+  border-block: 2px solid #80909b;
 }
 
 .oct-deadlock-table .oct-deadlock-first > td {
-  border-top: 1px solid #b0b0b0;
+  border-top: 1px solid #cbd6df;
 }
 
 .oct-deadlock-table .oct-deadlock-count {
@@ -78,6 +78,7 @@
 
 .oct-deadlock-context summary {
   display: flow-root;
+  min-height: 24px;
   cursor: pointer;
   list-style: none;
 }
@@ -86,13 +87,9 @@
 
 .oct-deadlock-context summary::before {
   float: right;
-  margin-left: 0.4rem;
-  color: #b34a00;
-  font-size: 0.85em;
-  content: "▶";
+  margin: 6px 8px 6px 10px;
 }
 
-.oct-deadlock-context[open] summary::before { content: "▼"; }
 .oct-deadlock-context[open] .oct-deadlock-preview { display: none; }
 
 .oct-deadlock-full {

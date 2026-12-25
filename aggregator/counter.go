@@ -24,6 +24,40 @@ func (c *Counter) String() string {
 
 func (C *Counter) Calculate(parent Aggregator) {}
 
+// TransactionCounter учитывает все блокировки и только измеренные длительности транзакций.
+type TransactionCounter struct {
+	Count         int64
+	DurationSum   int64
+	DurationCount int64
+}
+
+func (c *TransactionCounter) Apply(ctx UpdateContext) {
+	c.Count += ctx.Count
+	c.DurationSum += ctx.Duration
+	c.DurationCount += ctx.DurationCount
+}
+
+func (c *TransactionCounter) Clone() Aggregator {
+	return &TransactionCounter{}
+}
+
+func (c *TransactionCounter) Score() int64 {
+	return c.Count
+}
+
+func (c *TransactionCounter) AverageSeconds() string {
+	if c.DurationCount == 0 {
+		return "—"
+	}
+	return durationAvg{duration: c.DurationSum, count: c.DurationCount}.String()
+}
+
+func (c *TransactionCounter) String() string {
+	return fmt.Sprintf("count=%d, transaction_avg_s=%s", c.Count, c.AverageSeconds())
+}
+
+func (c *TransactionCounter) Calculate(parent Aggregator) {}
+
 type DurationCounter struct {
 	Count           int64        `json:"Количество"`
 	Duration        duration     `json:"Время (сек)"`

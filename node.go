@@ -64,6 +64,9 @@ func (n *Node) Key() string { return n.key }
 // Agg даёт доступ к агрегатору узла.
 func (n *Node) Agg() agg.Aggregator { return n.agg }
 
+// HasChildren сообщает, есть ли у узла дочерние элементы.
+func (n *Node) HasChildren() bool { return len(n.children) > 0 }
+
 // Hash возвращает Base64-представление xxhash от ключа узла.
 // Для корня (key == "") возвращает "" — корень не имеет
 // собственного ключа, и хешировать нечего.
