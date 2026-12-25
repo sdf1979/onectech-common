@@ -1,4 +1,4 @@
-package onectechcommon
+package techlog
 
 const (
 	RPHOST                            = "rphost"
@@ -30,6 +30,7 @@ const (
 	FORM_UNAVAILABLE_FOR_USE_RU       = "Форма недоступна для использования"
 	DBMSSQL                           = "DBMSSQL"
 	DBPOSTGRS                         = "DBPOSTGRS"
+	DBPID                             = "dbpid"
 	SQL                               = "Sql"
 	ROWS                              = "Rows"
 	ROWS_AFFECTED                     = "RowsAffected"
@@ -42,6 +43,8 @@ const (
 	FUNC                              = "Func"
 	SDBL                              = "SDBL"
 	BEGIN_TRANSACTION                 = "BeginTransaction"
+	COMMIT_TRANSACTION                = "CommitTransaction"
+	ROLLBACK_TRANSACTION              = "RollbackTransaction"
 	EXCLUSIVE                         = "Exclusive"
 	SHARED                            = "Shared"
 	MODULE                            = "Module"
@@ -54,3 +57,6 @@ const (
 	TRUE                              = "true"
 	FALSE                             = "false"
 )
+
+// DeadlockPairSeparator разделяет значения жертвы и источника в дереве взаимоблокировок.
+const DeadlockPairSeparator = "\x1f"

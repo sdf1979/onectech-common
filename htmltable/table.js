@@ -231,6 +231,7 @@
           var arrows = tbl.querySelectorAll("th.oct-sortable .oct-arrow");
           for (var i = 0; i < arrows.length; i++) {
             arrows[i].classList.add("oct-arrow-off");
+            arrows[i].textContent = "";
           }
           var arrow = th.querySelector(".oct-arrow");
           if (arrow) {

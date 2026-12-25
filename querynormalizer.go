@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/DataDog/go-sqllexer"
+	"github.com/sdf1979/onectech-common/techlog"
 )
 
 type QueryNormalizer struct {
@@ -30,11 +31,12 @@ func (q *QueryNormalizer) Digest(data string, typeDb string) string {
 	var digest string
 	var err error
 	switch typeDb {
-	case DBMSSQL:
+	case techlog.DBMSSQL:
 		data = ReplacePrefixDigits(TrimQuotedString(data), "#tt")
+		data = NormalizeTempIndexName(data)
 		data, _, _ = strings.Cut(data, "\np_0:")
 		digest, _, err = sqllexer.ObfuscateAndNormalize(data, q.obfuscator, q.normalaizer, sqllexer.WithDBMS(sqllexer.DBMSSQLServer))
-	case DBPOSTGRS:
+	case techlog.DBPOSTGRS:
 		data = ReplacePrefixDigits(TrimQuotedString(data), "pg_temp.tt")
 		digest, _, err = sqllexer.ObfuscateAndNormalize(data, q.obfuscator, q.normalaizer, sqllexer.WithDBMS(sqllexer.DBMSPostgres))
 	}

@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sdf1979/onectech-common/techlog"
 )
 
 type keyValue struct {
@@ -119,7 +121,7 @@ func (e *EventLog) Value(key string) string {
 		return ""
 	}
 
-	if key == P_PROCESS_NAME {
+	if key == techlog.P_PROCESS_NAME {
 		return v[0]
 	}
 
@@ -134,10 +136,10 @@ func (e *EventLog) IsDbLock() bool {
 }
 
 func (e *EventLog) CallContext() string {
-	if e.Name() == CALL && (e.Value(PROCESS) == RPHOST || e.Value(PROCESS) == RMNGR) {
-		context := e.Value(CONTEXT)
+	if e.Name() == techlog.CALL && (e.Value(techlog.PROCESS) == techlog.RPHOST || e.Value(techlog.PROCESS) == techlog.RMNGR) {
+		context := e.Value(techlog.CONTEXT)
 		if context == "" {
-			context = fmt.Sprintf("%s.%s.%s", e.Value(FUNC), e.Value(MODULE), e.Value(METHOD))
+			context = fmt.Sprintf("%s.%s.%s", e.Value(techlog.FUNC), e.Value(techlog.MODULE), e.Value(techlog.METHOD))
 		}
 		if strings.HasSuffix(context, "..") || strings.HasPrefix(context, "..") {
 			return ""
@@ -148,15 +150,15 @@ func (e *EventLog) CallContext() string {
 }
 
 func (e *EventLog) Context() string {
-	return TrimQuotedString(e.Value(CONTEXT))
+	return TrimQuotedString(e.Value(techlog.CONTEXT))
 }
 
 func (e *EventLog) Descr() string {
-	return TrimQuotedString(e.Value(DESCR))
+	return TrimQuotedString(e.Value(techlog.DESCR))
 }
 
 func (e *EventLog) ThreadSessionKey() ThreadSessionKey {
-	return ThreadSessionKey{OSThread: e.Value(OS_THREAD), TConnectID: e.Value(T_CONNECT_ID), SessionID: e.Value(SESSION_ID)}
+	return ThreadSessionKey{OSThread: e.Value(techlog.OS_THREAD), TConnectID: e.Value(techlog.T_CONNECT_ID), SessionID: e.Value(techlog.SESSION_ID)}
 }
 
 func (e *EventLog) Int64Or(name string, def int64) int64 {
