@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -26,60 +27,78 @@ func (s *Store) TtimeoutAnalysis(add func([]string)) error {
 
 // TtimeoutAnalysisWithDuration передаёт длительность транзакции источника в микросекундах.
 func (s *Store) TtimeoutAnalysisWithDuration(add func([]string, sql.NullInt64)) error {
+	return s.TtimeoutAnalysisByEvent(func(_ int64, path []string, duration sql.NullInt64) {
+		add(path, duration)
+	})
+}
+
+// TtimeoutAnalysisByEvent передаёт одну запись на каждый TTIMEOUT с его ID.
+func (s *Store) TtimeoutAnalysisByEvent(add func(int64, []string, sql.NullInt64)) error {
 	ttimeouts, err := s.ttimeouts()
 	if err != nil {
 		return err
 	}
 
-	for _, ttimeoutVictim := range ttimeouts {
-
-		tlVictim, err := s.victimTlock(ttimeoutVictim)
-		if err != nil {
-			continue
+	for _, tt := range ttimeouts {
+		if err := s.investigateTtimeout(tt, add); err != nil {
+			return fmt.Errorf("analyze TTIMEOUT %d: %w", tt.ID, err)
 		}
-
-		slSource, err := s.sourceTransactionBlocking(tlVictim)
-		if err != nil {
-			continue
-		}
-
-		tlSource, err := s.sourceTlock(tlVictim, slSource)
-		if err != nil {
-			continue
-		}
-
-		duration, err := s.transactionDuration(slSource)
-		if err != nil {
-			return fmt.Errorf("find transaction duration for TTIMEOUT %d: %w", ttimeoutVictim.ID, err)
-		}
-		s.investigateTtimeout(tlVictim, tlSource, duration, add)
 	}
 
 	return nil
 }
 
-func (s *Store) investigateTtimeout(tlVictim tlock, tlSource []tlock, duration sql.NullInt64, add func([]string, sql.NullInt64)) {
-
-	posComma := strings.Index(tlVictim.WaitConnections, ",")
-	if posComma != -1 {
-		panic(fmt.Sprintf("WaitConnections=%s", tlVictim.WaitConnections))
+func (s *Store) investigateTtimeout(tt ttimeout, add func(int64, []string, sql.NullInt64)) error {
+	victim, err := s.victimTlock(tt)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
 	}
-
-	bdVictim := newBlockedData(tlVictim)
-	isAllBlocked := 0
-	for _, tl := range tlSource {
-		bdSource := newBlockedData(tl)
-		isBlocked := bdVictim.isBlocked(bdSource)
-		if isBlocked {
-			contextVictim, _ := s.digest(tlVictim.HashContext)
-			contextSource, _ := s.digest(tl.HashContext)
-			add([]string{tlVictim.ProcessName, tlVictim.regionsWithLockTypes(), contextVictim, tl.regionsWithLockTypes(), contextSource}, duration)
-			isAllBlocked++
+	region, contextHash := NoBlockingSource, tt.HashContext
+	if err == nil {
+		region, contextHash = victim.regionsWithLockTypes(), victim.HashContext
+	}
+	context, _ := s.digest(contextHash)
+	if context == "" {
+		context = NoBlockingSource
+	}
+	var source tlock
+	var transaction sdbl
+	matched := false
+	for connection := range strings.SplitSeq(victim.WaitConnections, ",") {
+		victim.WaitConnections = strings.TrimSpace(connection)
+		if victim.WaitConnections == "" {
+			continue
+		}
+		start, err := s.sourceTransactionBlocking(victim)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		lock, err := s.sourceTlock(victim, start)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !matched || lock.EventTime < source.EventTime || (lock.EventTime == source.EventTime && lock.ID < source.ID) {
+			source, transaction = lock, start
+			matched = true
 		}
 	}
-	if isAllBlocked == 0 || isAllBlocked > 1 {
-		//TODO подумать что делать в случае, если виновник не найден или два виновника
+	if !matched {
+		add(tt.ID, []string{tt.ProcessName, region, context, NoBlockingSource, NoBlockingSource}, sql.NullInt64{})
+		return nil
 	}
+	duration, err := s.transactionDuration(transaction)
+	if err != nil {
+		return err
+	}
+	sourceContext, _ := s.digest(source.HashContext)
+	add(tt.ID, []string{tt.ProcessName, region, context, source.regionsWithLockTypes(), sourceContext}, duration)
+	return nil
 }
 
 func (s *Store) ttimeouts() ([]ttimeout, error) {
@@ -170,14 +189,15 @@ func (s *Store) sourceTransactionBlocking(tl tlock) (sdbl, error) {
 	return sl, nil
 }
 
-func (s *Store) sourceTlock(tlVictim tlock, slSource sdbl) ([]tlock, error) {
+// sourceTlock возвращает первую конфликтующую блокировку в транзакции источника.
+func (s *Store) sourceTlock(tlVictim tlock, slSource sdbl) (tlock, error) {
 	condition, args := s.buildLikeCondition(tlVictim.Regions)
 
 	query := `SELECT id, event_time, duration, p_process_name, os_thread, t_connectid, regions, locks, wait_connections, hash_context
         FROM tlock
-        WHERE os_thread = ? AND t_connectid = ? AND p_process_name = ? AND event_time >= ? AND event_time <= ?
+        WHERE os_thread = ? AND t_connectid = ? AND p_process_name = ? AND event_time > ? AND event_time <= ?
 		` + condition + `
-		ORDER BY event_time desc`
+		ORDER BY event_time, id`
 
 	allArgs := []any{
 		slSource.OSThread, slSource.ConnectID, slSource.ProcessName, slSource.EventTime, tlVictim.EventTime - tlVictim.Duration,
@@ -187,11 +207,11 @@ func (s *Store) sourceTlock(tlVictim tlock, slSource sdbl) ([]tlock, error) {
 
 	rows, err := s.db.Query(query, allArgs...)
 	if err != nil {
-		return nil, err
+		return tlock{}, err
 	}
 	defer rows.Close()
 
-	var tlocks []tlock
+	bdVictim := newBlockedData(tlVictim)
 	for rows.Next() {
 		var tl tlock
 		err := rows.Scan(
@@ -207,15 +227,17 @@ func (s *Store) sourceTlock(tlVictim tlock, slSource sdbl) ([]tlock, error) {
 			&tl.HashContext,
 		)
 		if err != nil {
-			return nil, err
+			return tlock{}, err
 		}
-		tlocks = append(tlocks, tl)
+		if bdVictim.isBlocked(newBlockedData(tl)) {
+			return tl, nil
+		}
 	}
 
 	if err = rows.Err(); err != nil {
-		return nil, err
+		return tlock{}, err
 	}
-	return tlocks, nil
+	return tlock{}, sql.ErrNoRows
 }
 
 func (s *Store) buildLikeCondition(region string) (string, []any) {

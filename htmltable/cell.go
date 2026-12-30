@@ -34,6 +34,28 @@ func writeCell(sb *strings.Builder, v string) {
 	sb.WriteString(`</div>`)
 }
 
+// writeExceptionText показывает начало сообщения или первую строку стека.
+func writeExceptionText(sb *strings.Builder, text string, context bool) {
+	lines, label := 3, "Показать полностью"
+	if context {
+		lines, label = 1, "Показать контекст"
+	}
+	parts := strings.SplitN(text, "\n", lines+1)
+	if len(parts) <= lines && len(text) <= MaxCellChars {
+		sb.WriteString(`<div class="oct-exception-text">`)
+		sb.WriteString(html.EscapeString(text))
+		sb.WriteString(`</div>`)
+		return
+	}
+	sb.WriteString(`<details class="oct-exception-text"><summary aria-label="`)
+	sb.WriteString(label)
+	sb.WriteString(`"><span class="oct-toggle" aria-hidden="true"></span><span class="oct-preview">`)
+	sb.WriteString(html.EscapeString(strings.Join(parts[:lines], "\n")))
+	sb.WriteString(`</span></summary><div class="oct-full">`)
+	sb.WriteString(html.EscapeString(text))
+	sb.WriteString(`</div></details>`)
+}
+
 // truncateUTF8 режет строку по байтам, не разрывая UTF-8 руны.
 func truncateUTF8(s string, n int) string {
 	if len(s) <= n {

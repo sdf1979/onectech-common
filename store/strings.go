@@ -7,14 +7,17 @@ import (
 )
 
 func (s *Store) hashString(context string) (int64, error) {
-	contextTrim := s.trimQuotedString(context)
-	data := unsafe.Slice(unsafe.StringData(contextTrim), len(contextTrim))
+	return s.hashText(s.trimQuotedString(context))
+}
+
+func (s *Store) hashText(text string) (int64, error) {
+	data := unsafe.Slice(unsafe.StringData(text), len(text))
 	hash := int64(crc64.Checksum(data, s.crc64Table))
 	if _, ok := s.cache[hash]; !ok {
-		if err := s.insertString(hash, contextTrim); err != nil {
+		if err := s.insertString(hash, text); err != nil {
 			return 0, fmt.Errorf("error writing string to the database:%w", err)
 		}
-		s.cache[hash] = contextTrim
+		s.cache[hash] = text
 	}
 	return hash, nil
 }

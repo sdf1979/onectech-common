@@ -29,16 +29,40 @@ func (s *Store) SaveEvent(event Event, logError func(string, ...any)) {
 	}
 
 	switch event.Name() {
+	case techlog.CALL:
+		if err := s.saveCall(event); err != nil {
+			logError("Error saving CALL event: %v", err)
+			return
+		}
+		s.countSave++
+	case techlog.CONTEXT, "CONTEXT":
+		if err := s.saveContext(event); err != nil {
+			logError("Error saving CONTEXT event: %v", err)
+			return
+		}
+		s.countSave++
 	case techlog.EXCP:
+		if err := s.saveException(event); err != nil {
+			logError("Error saving EXCP event: %v", err)
+		} else {
+			s.countSave++
+		}
 		if event.Value(techlog.EXCEPTION) != techlog.DATABASE_EXCEPTION {
 			return
 		}
 		descr := event.Value(techlog.DESCR)
-		if !strings.Contains(descr, techlog.DB_LOCK_MSSQL) && !strings.Contains(descr, techlog.DB_LOCK_POSTGRS) {
-			return
-		}
-		if err := s.saveDblock(event, descr); err != nil {
-			logError("Error saving dblock event: %v", err)
+		switch {
+		case strings.Contains(descr, techlog.DB_DEADLOCK_MSSQL), strings.Contains(descr, techlog.DB_DEADLOCK_POSTGRES):
+			if err := s.saveDbdeadlock(event, descr); err != nil {
+				logError("Error saving dbdeadlock event: %v", err)
+				return
+			}
+		case strings.Contains(descr, techlog.DB_LOCK_MSSQL), strings.Contains(descr, techlog.DB_LOCK_POSTGRS):
+			if err := s.saveDblock(event, descr); err != nil {
+				logError("Error saving dblock event: %v", err)
+				return
+			}
+		default:
 			return
 		}
 		s.countSave++
@@ -98,6 +122,28 @@ func (s *Store) openTran() error {
 	}
 	s.stmtInsertString = stmtInsertContext
 
+	s.stmtInsertCall, err = tx.Prepare(`INSERT INTO calls
+		(id, event_time, os_thread, t_connectid, session_id, p_process_name,
+		 hash_context, hash_method, duration, cpu_time, memory_peak)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	s.stmtInsertContext, err = tx.Prepare(`INSERT INTO contexts
+		(id, event_time, os_thread, t_connectid, session_id, hash_context)
+		VALUES (?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+
+	s.stmtInsertException, err = tx.Prepare(`INSERT INTO exceptions
+		(id, event_time, os_thread, t_connectid, session_id, p_process_name, exception, level, usr,
+		 hash_context, descr, descr_normalized)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+
 	queryHash := `INSERT INTO hash_queries (hash, data, digest) VALUES (?, ?, ?)`
 	stmtInsertQueryHash, err := s.tx.Prepare(queryHash)
 	if err != nil {
@@ -106,8 +152,8 @@ func (s *Store) openTran() error {
 	s.stmtInsertQueryHash = stmtInsertQueryHash
 
 	queryEvent := `INSERT INTO queries
-		(event_time, duration, p_process_name, os_thread, t_connectionid, hash_query, hash_context, dbpid)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+		(event_time, duration, p_process_name, os_thread, t_connectionid, hash_query, hash_context, dbpid, rows_count)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	stmtInsertQuery, err := s.tx.Prepare(queryEvent)
 	if err != nil {
 		return err
@@ -149,6 +195,9 @@ func (s *Store) openTran() error {
 
 func (s *Store) commitTran(logError func(string, ...any)) error {
 	s.closeStmt(s.stmtInsertString, logError)
+	s.closeStmt(s.stmtInsertCall, logError)
+	s.closeStmt(s.stmtInsertContext, logError)
+	s.closeStmt(s.stmtInsertException, logError)
 	s.closeStmt(s.stmtInsertQueryHash, logError)
 	s.closeStmt(s.stmtInsertQuery, logError)
 	s.closeStmt(s.stmtInsertTtimeout, logError)
@@ -188,6 +237,12 @@ func (s *Store) saveTtimeout(event Event) error {
 }
 
 func (s *Store) saveDblock(event Event, descr string) error {
+	return s.saveDatabaseLockEvent(event, descr, `INSERT INTO dblock
+		(event_time, p_process_name, os_thread, t_connectid, dbpid, hash_context, descr)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`)
+}
+
+func (s *Store) saveDatabaseLockEvent(event Event, descr, insertSQL string) error {
 	osThread, err := strconv.ParseInt(event.Value(techlog.OS_THREAD), 10, 64)
 	if err != nil {
 		return err
@@ -205,9 +260,7 @@ func (s *Store) saveDblock(event Event, descr string) error {
 		return err
 	}
 
-	_, err = s.tx.Exec(`INSERT INTO dblock
-		(event_time, p_process_name, os_thread, t_connectid, dbpid, hash_context, descr)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+	_, err = s.tx.Exec(insertSQL,
 		event.Time().UnixMicro(),
 		event.Value(techlog.P_PROCESS_NAME),
 		osThread,
@@ -321,6 +374,15 @@ func (s *Store) saveQuery(event Event) error {
 		queryHash,
 		contextHash,
 		sql.NullInt64{Int64: dbPID, Valid: dbPIDErr == nil},
+		queryRows(event.Value(techlog.ROWS))+queryRows(event.Value(techlog.ROWS_AFFECTED)),
 	)
 	return err
+}
+
+func queryRows(value string) int64 {
+	rows, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return max(rows, 0)
 }
