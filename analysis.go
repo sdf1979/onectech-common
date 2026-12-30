@@ -11,6 +11,9 @@ import (
 	"github.com/sdf1979/onectech-common/techlog"
 )
 
+// DefaultQueryDurationUS — минимальная длительность запроса в микросекундах по умолчанию.
+const DefaultQueryDurationUS int64 = 500000
+
 type dblockState struct {
 	excp *EventLog
 	db   *EventLog
@@ -18,19 +21,15 @@ type dblockState struct {
 }
 
 type Analysis struct {
-	dblock     *Node
-	call       *Node
-	dbQuery    *Node
-	excp       *Node
 	normalizer *QueryNormalizer
 	store      *Store
 	keepDB     bool
 
+	minQueryDurationUS int64
+
 	timeStart time.Time
 	timeEnd   time.Time
 
-	callUsrEvent    map[ThreadSessionKey]*EventLog
-	excpUsrEvent    map[ThreadSessionKey]*EventLog
 	dblockUserEvent map[ThreadSessionKey]*dblockState
 }
 
@@ -40,37 +39,42 @@ func NewAnalysis() *Analysis {
 		panic(err)
 	}
 	store.nodeTdeadlock = NewNode(&agg.TransactionCounter{})
+	store.nodeDblock = NewNode(&agg.TransactionCounter{})
+	store.nodeDbdeadlock = NewNode(&agg.TransactionCounter{})
 	return newAnalysis(store)
 }
 
 func NewAnalysisDB() *Analysis {
+	return NewAnalysisDBWithMinQueryDurationUS(DefaultQueryDurationUS)
+}
+
+// NewAnalysisDBWithMinQueryDurationUS строит отчёт по готовой базе с заданным порогом длительности запросов.
+func NewAnalysisDBWithMinQueryDurationUS(durationUS int64) *Analysis {
 	store := NewStore()
 	if err := store.Open(); err != nil {
 		panic(err)
 	}
 	defer store.Close()
-	store.TtimeoutAnalysis()
-	store.TdeadlockAnalysis()
 	a := newAnalysis(store)
-	store.DblockAnalysis(a.dblock)
+	a.SetMinQueryDurationUS(durationUS)
+	a.analyzeStore()
 	return a
 }
 
 func newAnalysis(store *Store) *Analysis {
 	return &Analysis{
-		dblock:  NewNode(&agg.TransactionCounter{}),
-		call:    NewNode(&agg.CallCounter{}),
-		dbQuery: NewNode(&agg.DurationCounter{}),
-		excp:    NewNode(&agg.Counter{}),
-
 		normalizer: NewQueryNormalizer(),
 
-		store: store,
+		store:              store,
+		minQueryDurationUS: DefaultQueryDurationUS,
 
-		callUsrEvent:    make(map[ThreadSessionKey]*EventLog),
-		excpUsrEvent:    make(map[ThreadSessionKey]*EventLog),
 		dblockUserEvent: make(map[ThreadSessionKey]*dblockState),
 	}
+}
+
+// SetMinQueryDurationUS задаёт нижнюю границу длительности запросов в микросекундах.
+func (a *Analysis) SetMinQueryDurationUS(durationUS int64) {
+	a.minQueryDurationUS = durationUS
 }
 
 // SetKeepDB задаёт, сохранять ли файл базы после Process.
@@ -104,19 +108,38 @@ func (a *Analysis) Tdeadlock() *Node {
 }
 
 func (a *Analysis) Dblock() *Node {
-	return a.dblock
+	return a.store.nodeDblock
+}
+
+func (a *Analysis) Dbdeadlock() *Node {
+	return a.store.nodeDbdeadlock
 }
 
 func (a *Analysis) Call() *Node {
-	return a.call
+	return a.store.nodeCall
 }
 
 func (a *Analysis) DbQuery() *Node {
-	return a.dbQuery
+	return a.store.nodeQuery
 }
 
 func (a *Analysis) Excp() *Node {
-	return a.excp
+	return a.store.nodeException
+}
+
+// ExceptionsWithContext возвращает исключения с собственным или найденным контекстом.
+func (a *Analysis) ExceptionsWithContext() *Node {
+	return a.store.exceptionsWithContext
+}
+
+// ExceptionsWithoutContext возвращает исключения, для которых контекст не найден.
+func (a *Analysis) ExceptionsWithoutContext() *Node {
+	return a.store.exceptionsWithoutContext
+}
+
+// HasExceptionLevels сообщает, есть ли в отчёте группировка по level.
+func (a *Analysis) HasExceptionLevels() bool {
+	return a.store.hasExceptionLevels
 }
 
 func (a *Analysis) TimeStart() time.Time {
@@ -139,64 +162,23 @@ func (a *Analysis) updateTime(event *EventLog) {
 
 func (a *Analysis) processEvent(key ThreadSessionKey, event *EventLog) {
 	switch event.Name() {
-	case techlog.EXCP:
-		a.store.SaveEvent(event)
-		a.handleException(key, event)
 	case techlog.CALL:
+		a.store.SaveEvent(event)
 		a.handleCall(key, event)
-	case techlog.CONTEXT:
-		a.handleContext(key, event)
-	case techlog.TDEADLOCK, techlog.TTIMEOUT, techlog.TLOCK, techlog.SDBL:
+	case techlog.CONTEXT, "CONTEXT":
+		a.store.SaveEvent(event)
+		a.handleDblockContext(key, event)
+	case techlog.EXCP, techlog.TDEADLOCK, techlog.TTIMEOUT, techlog.TLOCK, techlog.SDBL:
 		a.store.SaveEvent(event)
 	case techlog.DBMSSQL, techlog.DBPOSTGRS:
 		a.store.SaveEvent(event)
-		a.handleDbQuery(key, event)
-	}
-}
-
-func (a *Analysis) handleException(key ThreadSessionKey, event *EventLog) {
-	exception := event.Value(techlog.EXCEPTION)
-	descr := event.Descr()
-
-	if ContainsAny(descr,
-		"Выполнение оператора KILL не привело к ошибке СУБД",
-		"Сеанс работы завершен администратором",
-		"Сеанс отсутствует или удален",
-	) {
-		return
-	}
-
-	ib := event.Value(techlog.P_PROCESS_NAME)
-	user := event.Value(techlog.USR)
-	context := event.Context()
-
-	if context != "" {
-		a.insertException(ib, descr, context)
-	} else if user != "" {
-		a.excpUsrEvent[key] = event
-	}
-
-	if exception == techlog.DATABASE_EXCEPTION &&
-		ContainsAny(descr, techlog.DB_LOCK_MSSQL, techlog.DB_LOCK_POSTGRS) {
-		// a.dblockUserEvent[key] = &dblockState{
-		// 	excp: event,
-		// 	db:   &EventLog{},
-		// 	call: &EventLog{},
-		// }
+		if state, ok := a.dblockUserEvent[key]; ok && event.Duration() >= a.minQueryDurationUS {
+			state.db = event
+		}
 	}
 }
 
 func (a *Analysis) handleCall(key ThreadSessionKey, event *EventLog) {
-	user := event.Value(techlog.USR)
-	callContext := event.CallContext()
-
-	if callContext != "" {
-		ib := event.Value(techlog.P_PROCESS_NAME)
-		a.insertCall(ib, callContext, event)
-	} else if user != "" {
-		a.callUsrEvent[key] = event
-	}
-
 	state, ok := a.dblockUserEvent[key]
 	if !ok {
 		return
@@ -230,41 +212,6 @@ func (a *Analysis) handleCall(key ThreadSessionKey, event *EventLog) {
 	delete(a.dblockUserEvent, key)
 }
 
-func (a *Analysis) handleContext(key ThreadSessionKey, event *EventLog) {
-	a.handleCallContext(key, event)
-	a.handleExceptionContext(key, event)
-	a.handleDblockContext(key, event)
-}
-
-func (a *Analysis) handleCallContext(key ThreadSessionKey, event *EventLog) {
-	eventCall, ok := a.callUsrEvent[key]
-	if !ok {
-		return
-	}
-
-	context := event.Context()
-	if context != "" {
-		ib := eventCall.Value(techlog.P_PROCESS_NAME)
-		a.insertCall(ib, context, eventCall)
-	}
-	delete(a.callUsrEvent, key)
-}
-
-func (a *Analysis) handleExceptionContext(key ThreadSessionKey, event *EventLog) {
-	eventExcp, ok := a.excpUsrEvent[key]
-	if !ok {
-		return
-	}
-
-	context := event.Context()
-	if context != "" {
-		ib := eventExcp.Value(techlog.P_PROCESS_NAME)
-		descr := eventExcp.Descr()
-		a.insertException(ib, descr, context)
-	}
-	delete(a.excpUsrEvent, key)
-}
-
 func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 	state, ok := a.dblockUserEvent[key]
 	if !ok {
@@ -281,69 +228,18 @@ func (a *Analysis) handleDblockContext(key ThreadSessionKey, event *EventLog) {
 	delete(a.dblockUserEvent, key)
 }
 
-func (a *Analysis) handleDbQuery(key ThreadSessionKey, event *EventLog) {
-	if event.Duration() < 100000 {
-		return
-	}
-
-	context := event.Context()
-	if context != "" {
-		sql := event.Value(techlog.SQL)
-		if sql != "" {
-			ib := event.Value(techlog.P_PROCESS_NAME)
-			digest := a.normalizer.Digest(sql, event.Name())
-			duration := event.Duration()
-			rows := max(event.Int64Or(techlog.ROWS, 0), 0) + max(event.Int64Or(techlog.ROWS_AFFECTED, 0), 0)
-
-			a.dbQuery.Insert(
-				[]string{ib, digest, context},
-				agg.UpdateContext{
-					Count:    1,
-					Duration: duration,
-					Rows:     rows,
-				},
-			)
-		}
-	}
-
-	if state, ok := a.dblockUserEvent[key]; ok {
-		state.db = event
-	}
-}
-
-func (a *Analysis) insertException(ib, descr, context string) {
-	a.excp.Insert([]string{ib, descr, context}, agg.UpdateContext{Count: 1})
-}
-
-func (a *Analysis) insertCall(ib, context string, src *EventLog) {
-	duration := src.Duration()
-	memoryPeak := src.Int64Or(techlog.MEMORY_PEAK, 0)
-	cpuTime := src.Int64Or(techlog.CPU_TIME, 0)
-
-	a.call.Insert(
-		[]string{ib, context},
-		agg.UpdateContext{
-			Count:      1,
-			Duration:   duration,
-			MemoryPeak: memoryPeak,
-			CpuTime:    cpuTime,
-		},
-	)
-}
-
 func (a *Analysis) insertDblock(ib, retExcp, digest, context string) {
-	a.dblock.Insert([]string{ib, retExcp, digest, context}, agg.UpdateContext{Count: 1})
+	a.store.nodeDblock.Insert([]string{ib, retExcp, digest, context}, agg.UpdateContext{Count: 1})
 }
 
 func (a *Analysis) finalize() {
-	a.call.Calculate()
-	a.dbQuery.Calculate()
 	writeHeapProfileBeforeClose()
+	if err := a.store.sqlite.SavePeriod(a.timeStart, a.timeEnd); err != nil {
+		defLog.Errf("Ошибка сохранения периода анализа: %v", err)
+	}
 	a.store.Close()
 	a.store.Open()
-	a.store.TtimeoutAnalysis()
-	a.store.TdeadlockAnalysis()
-	a.store.DblockAnalysis(a.dblock)
+	a.analyzeStore()
 	a.store.Close()
 	if a.keepDB {
 		return
@@ -351,6 +247,27 @@ func (a *Analysis) finalize() {
 	if err := a.store.RemoveFile(); err != nil {
 		defLog.Errf("%v", err)
 	}
+}
+
+func (a *Analysis) analyzeStore() {
+	start, end, err := a.store.sqlite.Period()
+	if err != nil {
+		defLog.Errf("Ошибка чтения периода анализа: %v", err)
+	}
+	a.timeStart, a.timeEnd = start, end
+	if err := a.store.ExceptionAnalysis(); err != nil {
+		defLog.Errf("Ошибка анализа исключений: %v", err)
+	}
+	if err := a.store.CallAnalysis(); err != nil {
+		defLog.Errf("Ошибка анализа вызовов сервера: %v", err)
+	}
+	if err := a.store.QueryAnalysis(a.minQueryDurationUS); err != nil {
+		defLog.Errf("Ошибка анализа запросов СУБД: %v", err)
+	}
+	a.store.TtimeoutAnalysis()
+	a.store.TdeadlockAnalysis()
+	a.store.DblockAnalysis()
+	a.store.DbdeadlockAnalysis()
 }
 
 func writeHeapProfileBeforeClose() {

@@ -67,7 +67,7 @@ func (s *Store) DblockAnalysis(add func([]string, sql.NullInt64)) error {
 		return fmt.Errorf("check blocked_process_report table: %w", err)
 	}
 
-	dblocks, err := s.dblocks()
+	dblocks, err := s.databaseLockEvents("dblock")
 	if err != nil {
 		slog.Error("Ошибка чтения dblock", "error", err)
 		return err
@@ -259,10 +259,11 @@ func (s *Store) transactionEnd(startTran sdbl) (sdbl, error) {
 	return endTran, nil
 }
 
-func (s *Store) dblocks() ([]dblock, error) {
+// databaseLockEvents читает события из таблиц dblock и dbdeadlock с одинаковой схемой.
+func (s *Store) databaseLockEvents(table string) ([]dblock, error) {
 	rows, err := s.db.Query(`
 		SELECT id, event_time, p_process_name, os_thread, t_connectid, dbpid, hash_context, descr
-		FROM dblock
+		FROM ` + table + `
 		ORDER BY event_time, id
 	`)
 	if err != nil {
@@ -270,7 +271,7 @@ func (s *Store) dblocks() ([]dblock, error) {
 	}
 	defer rows.Close()
 
-	var dblocks []dblock
+	var events []dblock
 	for rows.Next() {
 		var db dblock
 		err := rows.Scan(
@@ -286,13 +287,13 @@ func (s *Store) dblocks() ([]dblock, error) {
 		if err != nil {
 			return nil, err
 		}
-		dblocks = append(dblocks, db)
+		events = append(events, db)
 	}
 
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return dblocks, nil
+	return events, nil
 }
 
 const dblockQuerySelect = `

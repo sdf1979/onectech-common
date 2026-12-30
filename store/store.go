@@ -29,11 +29,15 @@ type Store struct {
 	normalizeQuery   func(string, string) string
 	batchSize        int64
 	countSave        int64
+	callEventID      int64
 
 	txOpen              bool
 	stmtInsertString    *sql.Stmt
 	stmtInsertQueryHash *sql.Stmt
 	stmtInsertQuery     *sql.Stmt
+	stmtInsertCall      *sql.Stmt
+	stmtInsertContext   *sql.Stmt
+	stmtInsertException *sql.Stmt
 	stmtInsertTtimeout  *sql.Stmt
 	stmtInsertTdeadlock *sql.Stmt
 	stmtInsertTlock     *sql.Stmt
@@ -103,6 +107,8 @@ func (s *Store) Close(logError func(string, ...any)) {
 		s.txOpen = false
 		if err := s.commitTran(logError); err != nil {
 			closeErr = fmt.Errorf("commit store transaction: %w", err)
+		} else if err := s.createCallIndexes(); err != nil {
+			closeErr = fmt.Errorf("create call indexes: %w", err)
 		}
 	}
 

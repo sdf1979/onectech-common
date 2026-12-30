@@ -94,6 +94,7 @@
   transform:rotate(-45deg);
 }
 .oct-cell.oct-open .oct-toggle::after,
+.oct-exception-text[open] .oct-toggle::after,
 .oct-deadlock-context[open] summary::before{
   transform:rotate(225deg);
 }
@@ -132,3 +133,77 @@
 
 /* Строки вне вьюпорта браузер не верстает — сохраняем ускоритель */
 .oct-table tbody tr{content-visibility:auto;contain-intrinsic-size:24px 24px}
+
+/* Описание занимает одну ячейку на все связанные с ним контексты. */
+.oct-table[data-exceptions="contexts"] {
+  table-layout:fixed;
+}
+.oct-table[data-exceptions="contexts"] th:nth-child(2) {
+  width:44%;
+}
+.oct-table[data-exceptions="contexts"] th:nth-child(3) {
+  width:7rem;
+}
+.oct-table[data-exceptions="contexts"] th:nth-child(4) {
+  width:8.5rem;
+}
+.oct-table[data-exceptions="contexts"] th:first-child {
+  white-space:normal;
+}
+.oct-table[data-exceptions] .oct-sortable {
+  white-space:nowrap;
+}
+.oct-table[data-exceptions] tr[data-kind="group"] > td {
+  background:#e7f0f6;
+  color:#194b68;
+  font-weight:600;
+}
+.oct-table[data-exceptions] tr[data-kind="description"] > td {
+  background:#fff;
+  padding-block:12px;
+  line-height:1.45;
+}
+.oct-table[data-exceptions="contexts"] tbody tr {
+  content-visibility:visible;
+}
+.oct-table[data-exceptions="contexts"] tr[data-kind="description"] > td {
+  border-top:2px solid #cbd6df;
+}
+.oct-table[data-exceptions="contexts"] tr > td.oct-context {
+  background:#f6f9fb;
+  padding:12px;
+  font-size:.9em;
+  line-height:1.45;
+  color:#435b6e;
+}
+.oct-table[data-exceptions="contexts"] .oct-td-key[rowspan] {
+  padding-inline:12px;
+  border-right-color:#cbd6df;
+}
+.oct-table[data-exceptions] tr[data-kind="description"] .oct-td-nw,
+.oct-table[data-exceptions] tr[data-kind="context"] .oct-td-nw {
+  font-weight:600;
+}
+.oct-table[data-exceptions] .oct-exception-text {
+  overflow-wrap:anywhere;
+  white-space:pre-wrap;
+}
+.oct-table[data-exceptions] .oct-exception-text summary {
+  display:flow-root;
+  cursor:pointer;
+  white-space:normal;
+}
+.oct-table[data-exceptions] .oct-preview {
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:3;
+  overflow:hidden;
+  white-space:pre-wrap;
+}
+.oct-table[data-exceptions] details:not([open]) .oct-full,
+.oct-table[data-exceptions] details[open] .oct-preview {
+  display:none;
+}
+.oct-table[data-exceptions] .oct-full {
+  margin-top:6px;
+}

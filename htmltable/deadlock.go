@@ -46,9 +46,10 @@ func RenderTdeadlock(root *oct.Node) string {
 	}
 
 	var sb strings.Builder
-	writeLockTableStart(&sb, total != 0, showDuration)
+	layout := lockTableLayout{showDuration: showDuration}
+	writeLockTableStart(&sb, total != 0, layout)
 	sb.WriteString("<tbody>\n")
-	writeLockSummaryRow(&sb, "Итого", total, showDuration)
+	writeLockSummaryRow(&sb, "Итого", total, layout)
 	sb.WriteString("</tbody>\n")
 	if total == 0 {
 		sb.WriteString("</table></div></div>\n")
@@ -83,7 +84,7 @@ func RenderTdeadlock(root *oct.Node) string {
 		switch depth {
 		case processDepth:
 			writeLockGroupStart(&sb, filtered)
-			writeLockSummaryRow(&sb, "Информационная база: "+node.Key(), count, showDuration)
+			writeLockSummaryRow(&sb, "Информационная база: "+node.Key(), count, layout)
 			sb.WriteString("</tbody>\n")
 		case secondRegionsDepth:
 			secondRegions = node.Key()
@@ -105,7 +106,12 @@ func RenderTdeadlock(root *oct.Node) string {
 	return sb.String()
 }
 
-func writeLockTableStart(sb *strings.Builder, showFilter, showDuration bool) {
+type lockTableLayout struct {
+	showDuration bool
+	showModes    bool
+}
+
+func writeLockTableStart(sb *strings.Builder, showFilter bool, layout lockTableLayout) {
 	sb.WriteString("<style>")
 	sb.WriteString(tableCSS)
 	sb.WriteString(deadlockCSS)
@@ -122,14 +128,28 @@ func writeLockTableStart(sb *strings.Builder, showFilter, showDuration bool) {
 	}
 
 	sb.WriteString("<div class=\"oct-deadlock-scroll\"><table class=\"oct-deadlock-table\">\n")
-	sb.WriteString("<colgroup><col><col class=\"oct-deadlock-hash-col\"><col>")
-	if showDuration {
+	sb.WriteString("<colgroup><col>")
+	if layout.showModes {
+		sb.WriteString(`<col style="width: 4rem">`)
+	}
+	sb.WriteString("<col class=\"oct-deadlock-hash-col\"><col>")
+	if layout.showDuration {
 		sb.WriteString("<col style=\"width: 10rem\">")
 	}
+	if layout.showModes {
+		sb.WriteString(`<col style="width: 4rem">`)
+	}
 	sb.WriteString("<col class=\"oct-deadlock-hash-col\"><col class=\"oct-deadlock-total\"></colgroup>\n")
-	sb.WriteString("<thead><tr><th scope=\"col\">Жертва</th><th scope=\"col\" aria-label=\"Хеш жертвы\">Хеш</th><th scope=\"col\">Источник</th>")
-	if showDuration {
+	sb.WriteString("<thead><tr><th scope=\"col\">Жертва</th>")
+	if layout.showModes {
+		sb.WriteString(`<th scope="col" aria-label="Тип блокировки жертвы">Тип</th>`)
+	}
+	sb.WriteString("<th scope=\"col\" aria-label=\"Хеш жертвы\">Хеш</th><th scope=\"col\">Источник</th>")
+	if layout.showDuration {
 		sb.WriteString("<th scope=\"col\">Средняя длительность транзакции, сек.</th>")
+	}
+	if layout.showModes {
+		sb.WriteString(`<th scope="col" aria-label="Тип блокировки источника">Тип</th>`)
 	}
 	sb.WriteString("<th scope=\"col\" aria-label=\"Хеш источника\">Хеш</th><th scope=\"col\">Количество</th></tr></thead>\n")
 }
@@ -146,12 +166,17 @@ func writeLockGroupStart(sb *strings.Builder, filtered bool) {
 	sb.WriteString(">\n")
 }
 
-func writeLockSummaryRow(sb *strings.Builder, title string, count int64, showDuration bool) {
-	if showDuration {
-		sb.WriteString("<tr><th scope=\"row\" colspan=\"5\">")
-	} else {
-		sb.WriteString("<tr><th scope=\"row\" colspan=\"4\">")
+func writeLockSummaryRow(sb *strings.Builder, title string, count int64, layout lockTableLayout) {
+	columns := 4
+	if layout.showDuration {
+		columns++
 	}
+	if layout.showModes {
+		columns += 2
+	}
+	sb.WriteString(`<tr><th scope="row" colspan="`)
+	sb.WriteString(strconv.Itoa(columns))
+	sb.WriteString(`">`)
 	sb.WriteString(html.EscapeString(title))
 	sb.WriteString("</th><td class=\"oct-deadlock-count\"><strong>")
 	sb.WriteString(strconv.FormatInt(count, 10))
@@ -198,6 +223,11 @@ func writeDeadlockPair(sb *strings.Builder, pair string, context bool, average s
 
 // average == nil пропускает колонку, а указатель на пустую строку оставляет пустую ячейку.
 func writeLockValue(sb *strings.Builder, value, hash string, expandable, spanGroup bool, average *string) {
+	writeLockValueWithMode(sb, value, hash, expandable, spanGroup, average, nil)
+}
+
+// mode == nil пропускает колонку типа. В строках контекста она остаётся пустой.
+func writeLockValueWithMode(sb *strings.Builder, value, hash string, expandable, spanGroup bool, average, mode *string) {
 	rowspan := ""
 	if spanGroup {
 		// Нулевой rowspan объединяет ячейки до конца текущего tbody.
@@ -220,6 +250,11 @@ func writeLockValue(sb *strings.Builder, value, hash string, expandable, spanGro
 	if average != nil {
 		sb.WriteString("<td class=\"oct-deadlock-count\">")
 		sb.WriteString(*average)
+		sb.WriteString("</td>")
+	}
+	if mode != nil {
+		sb.WriteString(`<td class="oct-deadlock-count">`)
+		sb.WriteString(html.EscapeString(*mode))
 		sb.WriteString("</td>")
 	}
 	sb.WriteString(`<td class="oct-td-hash"`)

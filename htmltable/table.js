@@ -7,12 +7,24 @@
     var childIds = new Map();
     for (var i = 0; i < tbody.rows.length; i++) {
       var tr = tbody.rows[i];
+      // Строки под общей ячейкой описания сортируются и фильтруются вместе.
+      if (tr.dataset.kind === "context") continue;
       var id = tr.dataset.id, pid = tr.dataset.parent || "";
       var arr = childIds.get(pid);
       if (!arr) { arr = []; childIds.set(pid, arr); }
       arr.push(tr);
 
       var tds = tr.cells;
+      if (tr.dataset.total) {
+        tr._keys = ["", Number(tr.dataset.total)];
+        tr._contexts = [];
+        for (var n = 1; n < tds[0].rowSpan; n++) {
+          var context = tbody.rows[i + n];
+          context._description = tr;
+          tr._contexts.push(context);
+        }
+        continue;
+      }
       var keys = new Array(tds.length - 1);
       for (var j = 1; j < tds.length; j++) {
         var k = tds[j].dataset.k || "";
@@ -27,6 +39,7 @@
   // После первого рендера замеряем реальные ширины колонок
   // и переводим таблицу в table-layout:fixed с <colgroup>.
   function freezeColumnWidths(tbl) {
+    if (tbl.dataset.exceptions === "contexts") return;
     if (tbl.dataset.octFrozen) return;
     if (!tbl.tHead || !tbl.tHead.rows.length) return;
     var ths = tbl.tHead.rows[0].cells;
@@ -73,12 +86,20 @@
       if (!kids) return;
       if (col > 0) {
         kids.sort(function (a, b) {
+          if (a.dataset.levelOrder) {
+            return a.dataset.levelOrder - b.dataset.levelOrder;
+          }
+          if (a.dataset.remainder !== b.dataset.remainder) {
+            return a.dataset.remainder ? 1 : -1;
+          }
           return cmp(a._keys[ci], b._keys[ci], dir);
         });
       }
       for (var i = 0; i < kids.length; i++) {
-        out.push(kids[i]);
-        walk(kids[i].dataset.id);
+        var row = kids[i];
+        out.push(row);
+        if (row._contexts) out.push.apply(out, row._contexts);
+        walk(row.dataset.id);
       }
     })("");
 
@@ -108,6 +129,14 @@
     function filterChildren(parentRow) {
       var kids = idx.childIds.get(parentRow.dataset.id);
       if (!kids || !kids.length) return;
+      // Показываем все уровни и все отобранные в SQL описания исключений.
+      if (kids[0].dataset.levelOrder || parentRow.dataset.limitedChildren) {
+        kids.forEach(function (row) {
+          visible.add(row);
+          filterChildren(row);
+        });
+        return;
+      }
 
       var pv = asNumber(parentRow._keys[ci]);
 
@@ -153,7 +182,7 @@
 
     var all = tbody.rows;
     for (var i = 0; i < all.length; i++) {
-      all[i].style.display = visible.has(all[i]) ? "" : "none";
+      all[i].style.display = visible.has(all[i]._description || all[i]) ? "" : "none";
     }
   }
 
@@ -183,6 +212,9 @@
         var initialDir = parseInt(tbl.dataset.sortDir, 10);
         if (isNaN(initialDir) || initialDir === 0) initialDir = -1;
         var state = { col: initialCol, dir: initialDir };
+        if (tbl.dataset.exceptions === "contexts") {
+          reorder(tbody, idx, initialCol, initialDir);
+        }
 
         // 4) Свой флажок ограничения выборки для этой таблицы.
         //    Связка через id: table[data-filter] -> input#id.
